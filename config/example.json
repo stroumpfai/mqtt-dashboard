@@ -1,0 +1,59 @@
+{
+  "brokers": [
+    {
+      "id": "mosquitto-test",
+      "name": "Mosquitto Test Broker",
+      "host": "test.mosquitto.org",
+      "port": 1883,
+      "username": null,
+      "password": null,
+      "areas": [
+        {
+          "name": "Sensors (plain text)",
+          "topics": [
+            { "topic": "test/temperature", "label": "Temperature", "unit": "°C", "stale_after": 60 },
+            { "topic": "test/humidity",    "label": "Humidity",    "unit": "%",  "stale_after": 60 }
+          ]
+        },
+        {
+          "name": "Sensors (JSON payload)",
+          "topics": [
+            {
+              "topic": "test/combined",
+              "decoder": "json",
+              "values": [
+                { "json_key": "temperature", "label": "Temperature", "unit": "°C", "stale_after": 60 },
+                { "json_key": "humidity",    "label": "Humidity",    "unit": "%",  "stale_after": 60 },
+                { "json_key": "battery",     "label": "Battery",     "unit": "%"                     }
+              ]
+            },
+            {
+              "topic": "test/tasmota",
+              "decoder": "json",
+              "values": [
+                { "json_key": "StatusSNS.DS18B20.Temperature", "label": "Temperature", "unit": "°C" }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Status",
+          "topics": [
+            { "topic": "test/status",  "label": "Device Status", "stale_after": 120 },
+            { "topic": "test/battery", "label": "Battery",       "unit": "%"        }
+          ]
+        }
+      ]
+    }
+  ],
+  "ui": {
+    "fonts": {
+      "title":     24,
+      "area":      16,
+      "label":     12,
+      "value":     36,
+      "unit":      36,
+      "timestamp": 12
+    }
+  }
+}

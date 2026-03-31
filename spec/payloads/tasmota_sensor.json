@@ -1,0 +1,9 @@
+{
+  "Time": "2024-01-15T14:32:00",
+  "StatusSNS": {
+    "DS18B20": {
+      "Temperature": 22.5
+    },
+    "TempUnit": "C"
+  }
+}

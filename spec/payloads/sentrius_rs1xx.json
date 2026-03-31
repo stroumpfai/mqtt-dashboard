@@ -1,0 +1,88 @@
+{
+    "end_device_ids": {
+        "device_id": "sentrius-v",
+        "application_ids": {
+            "application_id": "stroump-app-iii"
+        },
+        "dev_eui": "0025CA0A0001013B",
+        "join_eui": "70B3D57ED003AEA6",
+        "dev_addr": "260B540E"
+    },
+    "correlation_ids": [
+        "gs:uplink:01KN00KFMA7YBXGADBWCRD733K"
+    ],
+    "received_at": "2026-03-30T18:37:53.882511706Z",
+    "uplink_message": {
+        "session_key_id": "AZx6Ytf2Yf38i0rzf28ZkQ==",
+        "f_port": 1,
+        "f_cnt": 1841,
+        "frm_payload": "AQEAZB0AAAAAAAA=",
+        "decoded_payload": {
+            "alarmMsgCount": 0,
+            "backlogMsgCount": 0,
+            "batteryCapacity": "0-5%",
+            "humidity": 100,
+            "msgType": "Laird_Internal_TH",
+            "options": [
+                "Sensor request for server time"
+            ],
+            "temperature": 0.29
+        },
+        "normalized_payload": [
+            {
+                "air": {
+                    "relativeHumidity": 100,
+                    "temperature": 0.29
+                }
+            }
+        ],
+        "rx_metadata": [
+            {
+                "gateway_ids": {
+                    "gateway_id": "eui-2cf7f11060300066",
+                    "eui": "2CF7F11060300066"
+                },
+                "timestamp": 2540976165,
+                "rssi": -119,
+                "channel_rssi": -119,
+                "snr": -3.5,
+                "frequency_offset": "833",
+                "uplink_token": "CiIKIAoUZXVpLTJjZjdmMTEwNjAzMDAwNjYSCCz38RBgMABmEKXw0LsJGgwIgYarzgYQy4uiwQIgiKHt7/m0Bw==",
+                "received_at": "2026-03-30T18:37:53.656271603Z"
+            }
+        ],
+        "settings": {
+            "data_rate": {
+                "lora": {
+                    "bandwidth": 125000,
+                    "spreading_factor": 11,
+                    "coding_rate": "4/5"
+                }
+            },
+            "frequency": "868100000",
+            "timestamp": 2540976165
+        },
+        "received_at": "2026-03-30T18:37:53.675058907Z",
+        "confirmed": true,
+        "consumed_airtime": "0.823296s",
+        "version_ids": {
+            "brand_id": "laird",
+            "model_id": "rs1xx-temp-rh-sensor",
+            "hardware_version": "rev 4",
+            "firmware_version": "6.1_20_6_16",
+            "band_id": "EU_863_870"
+        },
+        "network_ids": {
+            "net_id": "000013",
+            "ns_id": "EC656E0000000181",
+            "tenant_id": "ttn",
+            "cluster_id": "eu1",
+            "cluster_address": "eu1.cloud.thethings.network"
+        },
+        "last_battery_percentage": {
+            "f_cnt": 1819,
+            "value": 0,
+            "received_at": "2026-03-30T07:37:45.533392131Z"
+        }
+    }
+}

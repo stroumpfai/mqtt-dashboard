@@ -1,0 +1,11 @@
+services:
+  mqtt-dashboard:
+    build: .
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./config:/config:ro
+    environment:
+      - CONFIG_PATH=/config/config.json
+      - TZ=Europe/Zurich
+    restart: unless-stopped

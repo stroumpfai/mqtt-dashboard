@@ -1,9 +1,25 @@
 from __future__ import annotations
 
 import json
+from typing import Optional
 
 
-def decode(payload: str, decoder: str, json_key: str) -> str:
+def format_value(value: str, decimals: int) -> str:
+    """Round a numeric string to *decimals* decimal places.
+
+    Only applied when the string representation contains a '.'.
+    Integer-like strings (no '.') are returned unchanged.
+    Non-numeric strings are returned unchanged.
+    """
+    if "." not in value:
+        return value
+    try:
+        return f"{float(value):.{decimals}f}"
+    except ValueError:
+        return value
+
+
+def decode(payload: str, decoder: str, json_key: str, decimals: Optional[int] = None) -> str:
     """Extract a display value from a raw MQTT payload string.
 
     Args:
@@ -11,13 +27,15 @@ def decode(payload: str, decoder: str, json_key: str) -> str:
         decoder:  "plain" returns the payload as-is; "json" parses JSON and
                   extracts the field at *json_key* (dot-notation for nesting).
         json_key: Dot-notation path used only when decoder == "json".
+        decimals: When set, float values (strings containing '.') are rounded
+                  to this many decimal places. Integer-like and non-numeric
+                  strings are not affected.
 
     Returns "?" when the payload cannot be parsed or the key is missing.
     """
     if decoder == "plain":
-        return payload
-
-    if decoder == "json":
+        result = payload
+    elif decoder == "json":
         try:
             data = json.loads(payload)
         except (json.JSONDecodeError, ValueError):
@@ -25,8 +43,12 @@ def decode(payload: str, decoder: str, json_key: str) -> str:
         try:
             for key in json_key.split("."):
                 data = data[key]
-            return str(data)
+            result = str(data)
         except (KeyError, TypeError, AttributeError):
             return "?"
+    else:
+        result = payload
 
-    return payload
+    if decimals is not None:
+        result = format_value(result, decimals)
+    return result

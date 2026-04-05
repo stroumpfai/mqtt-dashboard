@@ -7,7 +7,7 @@ import pytest
 # Add app/ to path so decoders can be imported directly
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
 
-from decoders import decode
+from decoders import decode, format_value
 
 PAYLOADS_DIR = Path(__file__).parent.parent / "spec" / "payloads"
 
@@ -62,3 +62,54 @@ class TestJsonDecoder:
 class TestUnknownDecoder:
     def test_falls_back_to_returning_payload(self):
         assert decode("hello", "unknown_type", "") == "hello"
+
+
+class TestFormatValue:
+    def test_float_rounded(self):
+        assert format_value("23.456", 1) == "23.5"
+
+    def test_float_already_correct_precision(self):
+        assert format_value("23.4", 1) == "23.4"
+
+    def test_float_rounds_to_whole_keeps_decimal(self):
+        assert format_value("23.0", 1) == "23.0"
+
+    def test_integer_string_unchanged(self):
+        assert format_value("23", 1) == "23"
+
+    def test_text_unchanged(self):
+        assert format_value("on", 1) == "on"
+
+    def test_non_numeric_with_dot_unchanged(self):
+        assert format_value("1.2.3", 1) == "1.2.3"
+
+    def test_question_mark_unchanged(self):
+        assert format_value("?", 1) == "?"
+
+    def test_zero_decimals(self):
+        assert format_value("23.7", 0) == "24"
+
+    def test_two_decimals(self):
+        assert format_value("23.456", 2) == "23.46"
+
+
+class TestDecodeWithDecimals:
+    def test_plain_float_rounded(self):
+        assert decode("23.456", "plain", "", decimals=1) == "23.5"
+
+    def test_plain_integer_unchanged(self):
+        assert decode("23", "plain", "", decimals=1) == "23"
+
+    def test_plain_no_decimals_param_unchanged(self):
+        assert decode("23.456", "plain", "") == "23.456"
+
+    def test_json_float_rounded(self):
+        payload = '{"temp": 23.456}'
+        assert decode(payload, "json", "temp", decimals=1) == "23.5"
+
+    def test_json_integer_unchanged(self):
+        payload = '{"humidity": 65}'
+        assert decode(payload, "json", "humidity", decimals=1) == "65"
+
+    def test_error_value_unchanged(self):
+        assert decode("not json", "json", "key", decimals=1) == "?"

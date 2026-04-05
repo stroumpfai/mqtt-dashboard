@@ -12,6 +12,7 @@ class ValueConfig:
     label: str
     unit: Optional[str] = None
     stale_after: Optional[int] = None  # seconds before value is considered stale
+    decimals: Optional[int] = None     # decimal places to round float values to
 
 
 @dataclass
@@ -22,6 +23,7 @@ class TopicConfig:
     stale_after: Optional[int] = None  # seconds before value is considered stale
     decoder: str = "plain"
     values: list[ValueConfig] = field(default_factory=list)
+    decimals: Optional[int] = None     # decimal places to round float values to
 
 
 @dataclass
@@ -76,6 +78,7 @@ def load_config(path: Optional[str] = None) -> AppConfig:
                         label=v["label"],
                         unit=v.get("unit"),
                         stale_after=v.get("stale_after"),
+                        decimals=v.get("decimals"),
                     )
                     for v in t.get("values", [])
                 ]
@@ -86,6 +89,7 @@ def load_config(path: Optional[str] = None) -> AppConfig:
                     stale_after=t.get("stale_after"),
                     decoder=t.get("decoder", "plain"),
                     values=values,
+                    decimals=t.get("decimals"),
                 ))
             areas.append(AreaConfig(name=a["name"], topics=topics))
 

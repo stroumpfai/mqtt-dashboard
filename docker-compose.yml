@@ -1,6 +1,7 @@
 services:
   mqtt-dashboard:
     build: .
+    image: mqtt-dashboard:latest
     ports:
       - "8080:8080"
     volumes:

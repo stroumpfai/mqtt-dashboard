@@ -8,9 +8,9 @@ from nicegui import ui
 from config import AppConfig
 from decoders import decode
 
-# label_map[(broker_id, topic, slot_key)] = (value_label, time_label, suffix, stale_after, decoder)
+# label_map[(broker_id, topic, slot_key)] = (value_label, time_label, suffix, stale_after, decoder, decimals)
 # slot_key is "" for plain topics, or the dot-notation json_key for JSON value entries.
-LabelMap = dict[tuple[str, str, str], tuple[ui.label, ui.label, str, Optional[int], str]]
+LabelMap = dict[tuple[str, str, str], tuple[ui.label, ui.label, str, Optional[int], str, Optional[int]]]
 
 
 def build_dashboard(config: AppConfig) -> LabelMap:
@@ -43,7 +43,7 @@ def build_dashboard(config: AppConfig) -> LabelMap:
                                                 ui.label(val.unit or "").classes("text-weight-bold text-grey-5").style(f"font-size: {f.unit}px")
                                             time_label = ui.label("no data").classes("text-grey-4 q-mt-xs").style(f"font-size: {f.timestamp}px")
                                         label_map[(broker.id, topic_cfg.topic, val.json_key)] = (
-                                            value_label, time_label, suffix, val.stale_after, topic_cfg.decoder
+                                            value_label, time_label, suffix, val.stale_after, topic_cfg.decoder, val.decimals
                                         )
                                 else:
                                     suffix = f" {topic_cfg.unit}" if topic_cfg.unit else ""
@@ -54,7 +54,7 @@ def build_dashboard(config: AppConfig) -> LabelMap:
                                             ui.label(topic_cfg.unit or "").classes("text-weight-bold text-grey-5").style(f"font-size: {f.unit}px")
                                         time_label = ui.label("no data").classes("text-grey-4 q-mt-xs").style(f"font-size: {f.timestamp}px")
                                     label_map[(broker.id, topic_cfg.topic, "")] = (
-                                        value_label, time_label, suffix, topic_cfg.stale_after, topic_cfg.decoder
+                                        value_label, time_label, suffix, topic_cfg.stale_after, topic_cfg.decoder, topic_cfg.decimals
                                     )
 
     return label_map
@@ -73,9 +73,9 @@ def update_label(
     if key not in label_map:
         return
 
-    value_label, time_label, suffix, stale_after, decoder = label_map[key]
+    value_label, time_label, suffix, stale_after, decoder, decimals = label_map[key]
 
-    value_label.set_text(decode(payload, decoder, slot_key))
+    value_label.set_text(decode(payload, decoder, slot_key, decimals))
     time_label.set_text(received_at.strftime("%H:%M:%S"))
 
     # Staleness: grey out if no update within stale_after seconds

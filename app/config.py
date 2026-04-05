@@ -53,10 +53,15 @@ class FontConfig:
     timestamp: int = 12   # last-updated time
 
 
+DEFAULT_TITLE = "MQTT Dashboard"
+_TITLE_MAX_LEN = 32
+
+
 @dataclass
 class AppConfig:
     brokers: list[BrokerConfig] = field(default_factory=list)
     fonts: FontConfig = field(default_factory=FontConfig)
+    title: str = DEFAULT_TITLE
 
 
 def load_config(path: Optional[str] = None) -> AppConfig:
@@ -114,4 +119,10 @@ def load_config(path: Optional[str] = None) -> AppConfig:
         timestamp=fonts_cfg.get("timestamp", FontConfig.timestamp),
     )
 
-    return AppConfig(brokers=brokers, fonts=fonts)
+    raw_title = ui_cfg.get("title", DEFAULT_TITLE)
+    if len(raw_title) > _TITLE_MAX_LEN:
+        title = raw_title[:_TITLE_MAX_LEN - 3] + "..."
+    else:
+        title = raw_title
+
+    return AppConfig(brokers=brokers, fonts=fonts, title=title)

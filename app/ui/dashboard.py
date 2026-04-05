@@ -21,7 +21,7 @@ def build_dashboard(config: AppConfig) -> LabelMap:
     f = config.fonts
 
     with ui.column().classes("w-full q-pa-md gap-0"):
-        ui.label("MQTT Dashboard").classes("text-weight-medium q-mb-md").style(f"font-size: {f.title}px")
+        ui.label(config.title).classes("text-weight-medium q-mb-md").style(f"font-size: {f.title}px")
 
         with ui.tabs().classes("w-full bg-white rounded shadow-1") as tabs:
             broker_tabs = {b.id: ui.tab(b.name) for b in config.brokers}

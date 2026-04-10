@@ -42,13 +42,12 @@ async def run_broker(broker: BrokerConfig, store: MessageStore) -> None:
         except aiomqtt.MqttError as e:
             logger.warning("Broker '%s' connection error: %s — reconnecting in %ds", broker.name, e, reconnect_interval)
             await asyncio.sleep(reconnect_interval)
-        except Exception as e:
-            logger.error("Unexpected error for broker '%s': %s", broker.name, e)
+        except Exception:
+            logger.exception("Unexpected error for broker '%s' — reconnecting in %ds", broker.name, reconnect_interval)
             await asyncio.sleep(reconnect_interval)
 
 
-def start_all(brokers: list[BrokerConfig], store: MessageStore) -> None:
-    loop = asyncio.get_event_loop()
+async def start_all(brokers: list[BrokerConfig], store: MessageStore) -> None:
     for broker in brokers:
-        loop.create_task(run_broker(broker, store))
+        asyncio.create_task(run_broker(broker, store))
         logger.info("Started MQTT task for broker '%s'", broker.name)

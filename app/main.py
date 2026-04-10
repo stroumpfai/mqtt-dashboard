@@ -18,7 +18,7 @@ store: MessageStore = {}
 
 
 async def _startup() -> None:
-    start_all(config.brokers, store)
+    await start_all(config.brokers, store)
 
 
 app.on_startup(_startup)

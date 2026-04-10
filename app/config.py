@@ -13,6 +13,7 @@ class ValueConfig:
     unit: Optional[str] = None
     stale_after: Optional[int] = None  # seconds before value is considered stale
     decimals: Optional[int] = None     # decimal places to round float values to
+    card: str = "basic"                # card type: "basic" or "minmax"
 
 
 @dataclass
@@ -24,6 +25,7 @@ class TopicConfig:
     decoder: str = "plain"
     values: list[ValueConfig] = field(default_factory=list)
     decimals: Optional[int] = None     # decimal places to round float values to
+    card: str = "basic"                # card type: "basic" or "minmax"
 
 
 @dataclass
@@ -84,6 +86,7 @@ def load_config(path: Optional[str] = None) -> AppConfig:
                         unit=v.get("unit"),
                         stale_after=v.get("stale_after"),
                         decimals=v.get("decimals"),
+                        card=v.get("card", "basic"),
                     )
                     for v in t.get("values", [])
                 ]
@@ -95,6 +98,7 @@ def load_config(path: Optional[str] = None) -> AppConfig:
                     decoder=t.get("decoder", "plain"),
                     values=values,
                     decimals=t.get("decimals"),
+                    card=t.get("card", "basic"),
                 ))
             areas.append(AreaConfig(name=a["name"], topics=topics))
 

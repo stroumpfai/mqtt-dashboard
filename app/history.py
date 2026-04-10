@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -28,6 +29,8 @@ def record(
     try:
         value = float(decoded_str)
     except (ValueError, TypeError):
+        return
+    if not math.isfinite(value):
         return
 
     key = (broker_id, topic, slot_key)

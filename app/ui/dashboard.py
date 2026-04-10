@@ -5,7 +5,7 @@ from typing import Optional
 
 from nicegui import ui
 
-from config import AppConfig
+from config import AppConfig, FontConfig
 from decoders import decode
 from history import HistoryStore, record as history_record, get_stats as history_get_stats
 
@@ -84,7 +84,7 @@ def build_dashboard(config: AppConfig) -> tuple[LabelMap, MinMaxLabelMap]:
 def _build_minmax_card(
     label_text: str,
     unit: Optional[str],
-    f,
+    f: FontConfig,
 ) -> tuple[ui.label, ui.label, ui.label, ui.label, ui.label]:
     """Build the minmax card layout and return (value_label, time_label, ago_label, min_label, max_label)."""
     with ui.card().classes("bg-white").style("min-width: 220px; flex: 1 1 220px"):
@@ -167,7 +167,7 @@ def update_minmax_label(
             value_label.classes(add="text-grey-9", remove="text-grey-4")
             time_label.classes(add="text-grey-4", remove="text-negative")
 
-    history_record(history_store, broker_id, topic, slot_key, decoded, received_at, now=now)
+    history_record(history_store, broker_id, topic, slot_key, decode(payload, decoder, slot_key), received_at, now=now)
 
     _now = now or datetime.now()
     ago_str, min_str, max_str = history_get_stats(history_store, broker_id, topic, slot_key, _now, decimals)

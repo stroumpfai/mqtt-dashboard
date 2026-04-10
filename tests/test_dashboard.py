@@ -15,7 +15,7 @@ sys.modules["nicegui.ui"] = _nicegui_mock.ui
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
 
 from history import HistoryStore
-from ui.dashboard import update_label, update_minmax_label
+from ui.dashboard import update_label, update_minmax_label, SlotEntry, MinMaxEntry
 
 T0 = datetime(2026, 1, 1, 12, 0, 0)
 
@@ -41,12 +41,12 @@ class MockLabel:
 
 def _basic_entry(suffix="", stale_after=None, decoder="plain", decimals=None):
     vl, tl = MockLabel(), MockLabel()
-    return vl, tl, (vl, tl, suffix, stale_after, decoder, decimals)
+    return vl, tl, SlotEntry(vl, tl, suffix, stale_after, decoder, decimals)
 
 
 def _minmax_entry(suffix="", stale_after=None, decoder="plain", decimals=None):
     vl, tl, agl, mnl, mxl = MockLabel(), MockLabel(), MockLabel(), MockLabel(), MockLabel()
-    return vl, tl, agl, mnl, mxl, (vl, tl, agl, mnl, mxl, suffix, stale_after, decoder, decimals)
+    return vl, tl, agl, mnl, mxl, MinMaxEntry(vl, tl, agl, mnl, mxl, suffix, stale_after, decoder, decimals)
 
 
 KEY = ("b", "t", "")

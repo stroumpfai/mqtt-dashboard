@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -9,16 +10,32 @@ from config import AppConfig, FontConfig
 from decoders import decode
 from history import HistoryStore, record as history_record, get_stats as history_get_stats
 
-# label_map[(broker_id, topic, slot_key)] = (value_label, time_label, suffix, stale_after, decoder, decimals)
-# slot_key is "" for plain topics, or the dot-notation json_key for JSON value entries.
-LabelMap = dict[tuple[str, str, str], tuple[ui.label, ui.label, str, Optional[int], str, Optional[int]]]
 
-# minmax_label_map[(broker_id, topic, slot_key)] = (value_label, time_label, ago_label, min_label, max_label,
-#                                                    suffix, stale_after, decoder, decimals)
-MinMaxLabelMap = dict[
-    tuple[str, str, str],
-    tuple[ui.label, ui.label, ui.label, ui.label, ui.label, str, Optional[int], str, Optional[int]],
-]
+@dataclass(slots=True)
+class SlotEntry:
+    value_label: ui.label
+    time_label: ui.label
+    suffix: str
+    stale_after: Optional[int]
+    decoder: str
+    decimals: Optional[int]
+
+
+@dataclass(slots=True)
+class MinMaxEntry:
+    value_label: ui.label
+    time_label: ui.label
+    ago_label: ui.label
+    min_label: ui.label
+    max_label: ui.label
+    suffix: str
+    stale_after: Optional[int]
+    decoder: str
+    decimals: Optional[int]
+
+
+LabelMap = dict[tuple[str, str, str], SlotEntry]
+MinMaxLabelMap = dict[tuple[str, str, str], MinMaxEntry]
 
 
 def build_dashboard(config: AppConfig) -> tuple[LabelMap, MinMaxLabelMap]:
@@ -47,38 +64,42 @@ def build_dashboard(config: AppConfig) -> tuple[LabelMap, MinMaxLabelMap]:
                                         suffix = f" {val.unit}" if val.unit else ""
                                         if val.card == "minmax":
                                             labels = _build_minmax_card(val.label, val.unit, f)
-                                            minmax_label_map[(broker.id, topic_cfg.topic, val.json_key)] = (
+                                            minmax_label_map[(broker.id, topic_cfg.topic, val.json_key)] = MinMaxEntry(
                                                 *labels, suffix, val.stale_after, topic_cfg.decoder, val.decimals
                                             )
                                         else:
-                                            with ui.card().classes("bg-white items-center").style("min-width: 160px; flex: 1 1 160px"):
-                                                ui.label(val.label).classes("text-grey-6 q-mb-xs").style(f"font-size: {f.label}px")
-                                                with ui.row().classes("items-baseline gap-1 justify-center"):
-                                                    value_label = ui.label("—").classes("text-weight-bold text-grey-9").style(f"font-size: {f.value}px")
-                                                    ui.label(val.unit or "").classes("text-weight-bold text-grey-5").style(f"font-size: {f.unit}px")
-                                                time_label = ui.label("no data").classes("text-grey-4 q-mt-xs").style(f"font-size: {f.timestamp}px")
-                                            label_map[(broker.id, topic_cfg.topic, val.json_key)] = (
+                                            value_label, time_label = _build_basic_card(val.label, val.unit, f)
+                                            label_map[(broker.id, topic_cfg.topic, val.json_key)] = SlotEntry(
                                                 value_label, time_label, suffix, val.stale_after, topic_cfg.decoder, val.decimals
                                             )
                                 else:
                                     suffix = f" {topic_cfg.unit}" if topic_cfg.unit else ""
                                     if topic_cfg.card == "minmax":
                                         labels = _build_minmax_card(topic_cfg.label, topic_cfg.unit, f)
-                                        minmax_label_map[(broker.id, topic_cfg.topic, "")] = (
+                                        minmax_label_map[(broker.id, topic_cfg.topic, "")] = MinMaxEntry(
                                             *labels, suffix, topic_cfg.stale_after, topic_cfg.decoder, topic_cfg.decimals
                                         )
                                     else:
-                                        with ui.card().classes("bg-white items-center").style("min-width: 160px; flex: 1 1 160px"):
-                                            ui.label(topic_cfg.label).classes("text-grey-6 q-mb-xs").style(f"font-size: {f.label}px")
-                                            with ui.row().classes("items-baseline gap-1 justify-center"):
-                                                value_label = ui.label("—").classes("text-weight-bold text-grey-9").style(f"font-size: {f.value}px")
-                                                ui.label(topic_cfg.unit or "").classes("text-weight-bold text-grey-5").style(f"font-size: {f.unit}px")
-                                            time_label = ui.label("no data").classes("text-grey-4 q-mt-xs").style(f"font-size: {f.timestamp}px")
-                                        label_map[(broker.id, topic_cfg.topic, "")] = (
+                                        value_label, time_label = _build_basic_card(topic_cfg.label, topic_cfg.unit, f)
+                                        label_map[(broker.id, topic_cfg.topic, "")] = SlotEntry(
                                             value_label, time_label, suffix, topic_cfg.stale_after, topic_cfg.decoder, topic_cfg.decimals
                                         )
 
     return label_map, minmax_label_map
+
+
+def _build_basic_card(
+    label_text: str,
+    unit: Optional[str],
+    f: FontConfig,
+) -> tuple[ui.label, ui.label]:
+    with ui.card().classes("bg-white items-center").style("min-width: 160px; flex: 1 1 160px"):
+        ui.label(label_text).classes("text-grey-6 q-mb-xs").style(f"font-size: {f.label}px")
+        with ui.row().classes("items-baseline gap-1 justify-center"):
+            value_label = ui.label("—").classes("text-weight-bold text-grey-9").style(f"font-size: {f.value}px")
+            ui.label(unit or "").classes("text-weight-bold text-grey-5").style(f"font-size: {f.unit}px")
+        time_label = ui.label("no data").classes("text-grey-4 q-mt-xs").style(f"font-size: {f.timestamp}px")
+    return value_label, time_label
 
 
 def _build_minmax_card(
@@ -109,6 +130,24 @@ def _build_minmax_card(
     return value_label, time_label, ago_label, min_label, max_label
 
 
+def _apply_staleness(
+    value_label: ui.label,
+    time_label: ui.label,
+    received_at: datetime,
+    stale_after: Optional[int],
+    now: Optional[datetime],
+) -> None:
+    if not stale_after or not now:
+        return
+    stale = (now - received_at) > timedelta(seconds=stale_after)
+    if stale:
+        value_label.classes(add="text-grey-4", remove="text-grey-9")
+        time_label.classes(add="text-negative", remove="text-grey-4")
+    else:
+        value_label.classes(add="text-grey-9", remove="text-grey-4")
+        time_label.classes(add="text-grey-4", remove="text-negative")
+
+
 def update_label(
     label_map: LabelMap,
     broker_id: str,
@@ -122,20 +161,10 @@ def update_label(
     if key not in label_map:
         return
 
-    value_label, time_label, suffix, stale_after, decoder, decimals = label_map[key]
-
-    value_label.set_text(decode(payload, decoder, slot_key, decimals))
-    time_label.set_text(received_at.strftime("%H:%M:%S"))
-
-    # Staleness: grey out if no update within stale_after seconds
-    if stale_after and now:
-        stale = (now - received_at) > timedelta(seconds=stale_after)
-        if stale:
-            value_label.classes(add="text-grey-4", remove="text-grey-9")
-            time_label.classes(add="text-negative", remove="text-grey-4")
-        else:
-            value_label.classes(add="text-grey-9", remove="text-grey-4")
-            time_label.classes(add="text-grey-4", remove="text-negative")
+    entry = label_map[key]
+    entry.value_label.set_text(decode(payload, entry.decoder, slot_key, entry.decimals))
+    entry.time_label.set_text(received_at.strftime("%H:%M:%S"))
+    _apply_staleness(entry.value_label, entry.time_label, received_at, entry.stale_after, now)
 
 
 def update_minmax_label(
@@ -153,27 +182,20 @@ def update_minmax_label(
     if key not in minmax_label_map:
         return
 
-    value_label, time_label, ago_label, min_label, max_label, suffix, stale_after, decoder, decimals = minmax_label_map[key]
+    entry = minmax_label_map[key]
 
-    decoded = decode(payload, decoder, slot_key, decimals)
-    value_label.set_text(decoded)
-    time_label.set_text(received_at.strftime("%H:%M:%S"))
-
-    if stale_after and now:
-        stale = (now - received_at) > timedelta(seconds=stale_after)
-        if stale:
-            value_label.classes(add="text-grey-4", remove="text-grey-9")
-            time_label.classes(add="text-negative", remove="text-grey-4")
-        else:
-            value_label.classes(add="text-grey-9", remove="text-grey-4")
-            time_label.classes(add="text-grey-4", remove="text-negative")
+    raw_decoded = decode(payload, entry.decoder, slot_key)
+    displayed = decode(payload, entry.decoder, slot_key, entry.decimals) if entry.decimals is not None else raw_decoded
+    entry.value_label.set_text(displayed)
+    entry.time_label.set_text(received_at.strftime("%H:%M:%S"))
+    _apply_staleness(entry.value_label, entry.time_label, received_at, entry.stale_after, now)
 
     if not skip_history:
-        history_record(history_store, broker_id, topic, slot_key, decode(payload, decoder, slot_key), received_at, now=now)
+        history_record(history_store, broker_id, topic, slot_key, raw_decoded, received_at, now=now)
 
         _now = now or datetime.now()
-        ago_str, min_str, max_str = history_get_stats(history_store, broker_id, topic, slot_key, _now, decimals)
+        ago_str, min_str, max_str = history_get_stats(history_store, broker_id, topic, slot_key, _now, entry.decimals)
 
-        ago_label.set_text(ago_str)
-        min_label.set_text(min_str)
-        max_label.set_text(max_str)
+        entry.ago_label.set_text(ago_str)
+        entry.min_label.set_text(min_str)
+        entry.max_label.set_text(max_str)

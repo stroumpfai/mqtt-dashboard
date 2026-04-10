@@ -47,7 +47,11 @@ async def run_broker(broker: BrokerConfig, store: MessageStore) -> None:
             await asyncio.sleep(reconnect_interval)
 
 
+_broker_tasks: list[asyncio.Task] = []
+
+
 async def start_all(brokers: list[BrokerConfig], store: MessageStore) -> None:
     for broker in brokers:
-        asyncio.create_task(run_broker(broker, store))
+        task = asyncio.create_task(run_broker(broker, store), name=f"mqtt-{broker.id}")
+        _broker_tasks.append(task)
         logger.info("Started MQTT task for broker '%s'", broker.name)

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -104,11 +103,8 @@ def _check_non_negative_int(value: object, field: str, ctx: str) -> int:
     return value
 
 
-def load_config(path: Optional[str] = None) -> AppConfig:
-    if path is None:
-        path = os.getenv("CONFIG_PATH", "/config/config.json")
-
-    with open(path, "r") as f:
+def load_config(path: str) -> AppConfig:
+    with open(path) as f:
         data = json.load(f)
 
     brokers = []
@@ -176,6 +172,12 @@ def load_config(path: Optional[str] = None) -> AppConfig:
             password=b.get("password"),
             areas=areas,
         ))
+
+    seen_ids: set[str] = set()
+    for broker in brokers:
+        if broker.id in seen_ids:
+            raise ValueError(f"Duplicate broker id {broker.id!r}")
+        seen_ids.add(broker.id)
 
     ui_cfg = data.get("ui", {})
     fonts_cfg = ui_cfg.get("fonts", {})

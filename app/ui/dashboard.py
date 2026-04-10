@@ -147,6 +147,7 @@ def update_minmax_label(
     payload: str,
     received_at: datetime,
     now: Optional[datetime] = None,
+    skip_history: bool = False,
 ) -> None:
     key = (broker_id, topic, slot_key)
     if key not in minmax_label_map:
@@ -167,11 +168,12 @@ def update_minmax_label(
             value_label.classes(add="text-grey-9", remove="text-grey-4")
             time_label.classes(add="text-grey-4", remove="text-negative")
 
-    history_record(history_store, broker_id, topic, slot_key, decode(payload, decoder, slot_key), received_at, now=now)
+    if not skip_history:
+        history_record(history_store, broker_id, topic, slot_key, decode(payload, decoder, slot_key), received_at, now=now)
 
-    _now = now or datetime.now()
-    ago_str, min_str, max_str = history_get_stats(history_store, broker_id, topic, slot_key, _now, decimals)
+        _now = now or datetime.now()
+        ago_str, min_str, max_str = history_get_stats(history_store, broker_id, topic, slot_key, _now, decimals)
 
-    ago_label.set_text(ago_str)
-    min_label.set_text(min_str)
-    max_label.set_text(max_str)
+        ago_label.set_text(ago_str)
+        min_label.set_text(min_str)
+        max_label.set_text(max_str)

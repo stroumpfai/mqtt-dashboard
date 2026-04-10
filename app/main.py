@@ -29,6 +29,7 @@ app.on_startup(_startup)
 @ui.page("/")
 def index() -> None:
     label_map, minmax_label_map = build_dashboard(config)
+    last_received: dict[tuple[str, str, str], datetime] = {}
 
     def refresh() -> None:
         now = datetime.now()
@@ -39,7 +40,16 @@ def index() -> None:
         for (broker_id, topic, slot_key) in minmax_label_map:
             if (broker_id, topic) in store:
                 payload, received_at = store[(broker_id, topic)]
-                update_minmax_label(minmax_label_map, history_store, broker_id, topic, slot_key, payload, received_at, now)
+                key = (broker_id, topic, slot_key)
+                changed = received_at != last_received.get(key)
+                update_minmax_label(
+                    minmax_label_map, history_store,
+                    broker_id, topic, slot_key,
+                    payload, received_at, now,
+                    skip_history=not changed,
+                )
+                if changed:
+                    last_received[key] = received_at
 
     ui.timer(1.0, refresh)
 

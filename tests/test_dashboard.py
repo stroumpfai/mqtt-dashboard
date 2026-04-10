@@ -186,3 +186,17 @@ class TestUpdateMinmaxLabel:
         update_minmax_label({KEY: entry}, h, "b", "t", "", "3.14159", T0, now=T0)
         assert vl.text == "3.1"
         assert h[("b", "t", "")][0][1] == pytest.approx(3.14159)
+
+    def test_skip_history_omits_record_and_stats(self):
+        """skip_history=True skips history recording and stat label updates."""
+        vl, tl, agl, mnl, mxl, entry = _minmax_entry()
+        h: HistoryStore = {}
+        # First call records and sets stat labels
+        update_minmax_label({KEY: entry}, h, "b", "t", "", "5.0", T0, now=T0)
+        assert mnl.text == "5"
+        # Second call with skip_history: history and stat labels unchanged
+        t1 = T0 + timedelta(minutes=1)
+        update_minmax_label({KEY: entry}, h, "b", "t", "", "99.0", t1, now=t1, skip_history=True)
+        assert vl.text == "99.0"          # display value still updates
+        assert len(h[("b", "t", "")]) == 1  # no new sample added
+        assert mnl.text == "5"             # stat labels unchanged

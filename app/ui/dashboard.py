@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Optional
 
 from nicegui import ui
 
@@ -15,10 +14,9 @@ from history import HistoryStore, record as history_record, get_stats as history
 class SlotEntry:
     value_label: ui.label
     time_label: ui.label
-    suffix: str
-    stale_after: Optional[int]
+    stale_after: int | None
     decoder: str
-    decimals: Optional[int]
+    decimals: int | None
 
 
 @dataclass(slots=True)
@@ -28,10 +26,9 @@ class MinMaxEntry:
     ago_label: ui.label
     min_label: ui.label
     max_label: ui.label
-    suffix: str
-    stale_after: Optional[int]
+    stale_after: int | None
     decoder: str
-    decimals: Optional[int]
+    decimals: int | None
 
 
 LabelMap = dict[tuple[str, str, str], SlotEntry]
@@ -61,28 +58,26 @@ def build_dashboard(config: AppConfig) -> tuple[LabelMap, MinMaxLabelMap]:
                             for topic_cfg in area.topics:
                                 if topic_cfg.decoder == "json" and topic_cfg.values:
                                     for val in topic_cfg.values:
-                                        suffix = f" {val.unit}" if val.unit else ""
                                         if val.card == "minmax":
                                             labels = _build_minmax_card(val.label, val.unit, f)
                                             minmax_label_map[(broker.id, topic_cfg.topic, val.json_key)] = MinMaxEntry(
-                                                *labels, suffix, val.stale_after, topic_cfg.decoder, val.decimals
+                                                *labels, val.stale_after, topic_cfg.decoder, val.decimals
                                             )
                                         else:
                                             value_label, time_label = _build_basic_card(val.label, val.unit, f)
                                             label_map[(broker.id, topic_cfg.topic, val.json_key)] = SlotEntry(
-                                                value_label, time_label, suffix, val.stale_after, topic_cfg.decoder, val.decimals
+                                                value_label, time_label, val.stale_after, topic_cfg.decoder, val.decimals
                                             )
                                 else:
-                                    suffix = f" {topic_cfg.unit}" if topic_cfg.unit else ""
                                     if topic_cfg.card == "minmax":
                                         labels = _build_minmax_card(topic_cfg.label, topic_cfg.unit, f)
                                         minmax_label_map[(broker.id, topic_cfg.topic, "")] = MinMaxEntry(
-                                            *labels, suffix, topic_cfg.stale_after, topic_cfg.decoder, topic_cfg.decimals
+                                            *labels, topic_cfg.stale_after, topic_cfg.decoder, topic_cfg.decimals
                                         )
                                     else:
                                         value_label, time_label = _build_basic_card(topic_cfg.label, topic_cfg.unit, f)
                                         label_map[(broker.id, topic_cfg.topic, "")] = SlotEntry(
-                                            value_label, time_label, suffix, topic_cfg.stale_after, topic_cfg.decoder, topic_cfg.decimals
+                                            value_label, time_label, topic_cfg.stale_after, topic_cfg.decoder, topic_cfg.decimals
                                         )
 
     return label_map, minmax_label_map
@@ -90,7 +85,7 @@ def build_dashboard(config: AppConfig) -> tuple[LabelMap, MinMaxLabelMap]:
 
 def _build_basic_card(
     label_text: str,
-    unit: Optional[str],
+    unit: str | None,
     f: FontConfig,
 ) -> tuple[ui.label, ui.label]:
     with ui.card().classes("bg-white items-center").style("min-width: 160px; flex: 1 1 160px"):
@@ -104,7 +99,7 @@ def _build_basic_card(
 
 def _build_minmax_card(
     label_text: str,
-    unit: Optional[str],
+    unit: str | None,
     f: FontConfig,
 ) -> tuple[ui.label, ui.label, ui.label, ui.label, ui.label]:
     """Build the minmax card layout and return (value_label, time_label, ago_label, min_label, max_label)."""
@@ -134,8 +129,8 @@ def _apply_staleness(
     value_label: ui.label,
     time_label: ui.label,
     received_at: datetime,
-    stale_after: Optional[int],
-    now: Optional[datetime],
+    stale_after: int | None,
+    now: datetime | None,
 ) -> None:
     if not stale_after or not now:
         return
@@ -155,7 +150,7 @@ def update_label(
     slot_key: str,
     payload: str,
     received_at: datetime,
-    now: Optional[datetime] = None,
+    now: datetime | None = None,
 ) -> None:
     key = (broker_id, topic, slot_key)
     if key not in label_map:
@@ -175,7 +170,7 @@ def update_minmax_label(
     slot_key: str,
     payload: str,
     received_at: datetime,
-    now: Optional[datetime] = None,
+    now: datetime | None = None,
     skip_history: bool = False,
 ) -> None:
     key = (broker_id, topic, slot_key)

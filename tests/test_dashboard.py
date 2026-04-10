@@ -31,7 +31,7 @@ class MockLabel:
         self.text = text
         return self
 
-    def classes(self, add: str = None, remove: str = None) -> "MockLabel":
+    def classes(self, add: str | None = None, remove: str | None = None) -> "MockLabel":
         if add:
             self._classes.add(add)
         if remove:
@@ -39,14 +39,14 @@ class MockLabel:
         return self
 
 
-def _basic_entry(suffix="", stale_after=None, decoder="plain", decimals=None):
+def _basic_entry(stale_after=None, decoder="plain", decimals=None):
     vl, tl = MockLabel(), MockLabel()
-    return vl, tl, SlotEntry(vl, tl, suffix, stale_after, decoder, decimals)
+    return vl, tl, SlotEntry(vl, tl, stale_after, decoder, decimals)
 
 
-def _minmax_entry(suffix="", stale_after=None, decoder="plain", decimals=None):
+def _minmax_entry(stale_after=None, decoder="plain", decimals=None):
     vl, tl, agl, mnl, mxl = MockLabel(), MockLabel(), MockLabel(), MockLabel(), MockLabel()
-    return vl, tl, agl, mnl, mxl, MinMaxEntry(vl, tl, agl, mnl, mxl, suffix, stale_after, decoder, decimals)
+    return vl, tl, agl, mnl, mxl, MinMaxEntry(vl, tl, agl, mnl, mxl, stale_after, decoder, decimals)
 
 
 KEY = ("b", "t", "")
@@ -61,13 +61,6 @@ class TestUpdateLabel:
 
     def test_unknown_key_is_noop(self):
         update_label({}, "b", "t", "", "23.5", T0)  # must not raise
-
-    def test_suffix_appended_to_value(self):
-        vl, tl, entry = _basic_entry(suffix=" °C")
-        # suffix is not applied by update_label itself — value comes from decode()
-        # but we verify the decoded value is set correctly
-        update_label({KEY: entry}, "b", "t", "", "21.0", T0)
-        assert vl.text == "21.0"
 
     def test_decimals_applied(self):
         vl, tl, entry = _basic_entry(decimals=1)

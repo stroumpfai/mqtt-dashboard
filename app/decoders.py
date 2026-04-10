@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from __future__ import annotations
+
 import json
-from typing import Optional
 
 
 def format_value(value: str, decimals: int) -> str:
@@ -19,7 +20,7 @@ def format_value(value: str, decimals: int) -> str:
         return value
 
 
-def decode(payload: str, decoder: str, json_key: str, decimals: Optional[int] = None) -> str:
+def decode(payload: str, decoder: str, json_key: str, decimals: int | None = None) -> str:
     """Extract a display value from a raw MQTT payload string.
 
     Args:

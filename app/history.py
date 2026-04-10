@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timedelta
-from typing import Optional
 
 WINDOW_SECONDS = 86400    # 24 hours
 TOLERANCE_SECONDS = 1800  # ±30 minutes
@@ -18,7 +17,7 @@ def record(
     slot_key: str,
     decoded_str: str,
     received_at: datetime,
-    now: Optional[datetime] = None,
+    now: datetime | None = None,
 ) -> None:
     """Append a decoded sample to the history buffer, then prune entries older than 24h.
 
@@ -57,7 +56,7 @@ def get_stats(
     topic: str,
     slot_key: str,
     now: datetime,
-    decimals: Optional[int] = None,
+    decimals: int | None = None,
 ) -> tuple[str, str, str]:
     """Return (ago, minimum, maximum) as display strings.
 
@@ -81,7 +80,7 @@ def get_stats(
     return ago_str, _fmt(min(values), decimals), _fmt(max(values), decimals)
 
 
-def _fmt(value: float, decimals: Optional[int]) -> str:
+def _fmt(value: float, decimals: int | None) -> str:
     if decimals is not None:
         return f"{value:.{decimals}f}"
     if value == int(value):

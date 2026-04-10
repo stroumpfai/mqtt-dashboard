@@ -2,29 +2,28 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Optional
 
 
 @dataclass
 class ValueConfig:
     json_key: str
     label: str
-    unit: Optional[str] = None
-    stale_after: Optional[int] = None  # seconds before value is considered stale
-    decimals: Optional[int] = None     # decimal places to round float values to
-    card: str = "basic"                # card type: "basic" or "minmax"
+    unit: str | None = None
+    stale_after: int | None = None  # seconds before value is considered stale
+    decimals: int | None = None     # decimal places to round float values to
+    card: str = "basic"             # card type: "basic" or "minmax"
 
 
 @dataclass
 class TopicConfig:
     topic: str
     label: str = ""
-    unit: Optional[str] = None
-    stale_after: Optional[int] = None  # seconds before value is considered stale
+    unit: str | None = None
+    stale_after: int | None = None  # seconds before value is considered stale
     decoder: str = "plain"
     values: list[ValueConfig] = field(default_factory=list)
-    decimals: Optional[int] = None     # decimal places to round float values to
-    card: str = "basic"                # card type: "basic" or "minmax"
+    decimals: int | None = None     # decimal places to round float values to
+    card: str = "basic"             # card type: "basic" or "minmax"
 
 
 @dataclass
@@ -39,8 +38,8 @@ class BrokerConfig:
     name: str
     host: str
     port: int = 1883
-    username: Optional[str] = None
-    password: Optional[str] = None
+    username: str | None = None
+    password: str | None = None
     areas: list[AreaConfig] = field(default_factory=list)
 
 
@@ -72,9 +71,9 @@ class AppConfig:
 # Validation helpers
 # ---------------------------------------------------------------------------
 
-def _require(value: object, field: str, ctx: str) -> object:
-    if value is None or (isinstance(value, str) and not value.strip()):
-        raise ValueError(f"Missing required field {field!r} in {ctx}")
+def _require_str(value: object, field: str, ctx: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Missing or non-string required field {field!r} in {ctx}")
     return value
 
 
@@ -110,9 +109,9 @@ def load_config(path: str) -> AppConfig:
     brokers = []
     for b in data.get("brokers", []):
         b_ctx = f"broker {b.get('id', '?')!r}"
-        _require(b.get("id"), "id", b_ctx)
-        _require(b.get("name"), "name", b_ctx)
-        _require(b.get("host"), "host", b_ctx)
+        _require_str(b.get("id"), "id", b_ctx)
+        _require_str(b.get("name"), "name", b_ctx)
+        _require_str(b.get("host"), "host", b_ctx)
         port = b.get("port", 1883)
         if not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535):
             raise ValueError(
@@ -125,7 +124,7 @@ def load_config(path: str) -> AppConfig:
             topics = []
             for t in a.get("topics", []):
                 t_ctx = f"{a_ctx} / topic {t.get('topic', '?')!r}"
-                _require(t.get("topic"), "topic", t_ctx)
+                _require_str(t.get("topic"), "topic", t_ctx)
                 _check_enum(t.get("decoder", "plain"), _VALID_DECODERS, "decoder", t_ctx)
                 _check_enum(t.get("card", "basic"), _VALID_CARD_TYPES, "card", t_ctx)
                 if t.get("stale_after") is not None:
@@ -136,8 +135,8 @@ def load_config(path: str) -> AppConfig:
                 values = []
                 for v in t.get("values", []):
                     v_ctx = f"{t_ctx} / value {v.get('json_key', '?')!r}"
-                    _require(v.get("json_key"), "json_key", v_ctx)
-                    _require(v.get("label"), "label", v_ctx)
+                    _require_str(v.get("json_key"), "json_key", v_ctx)
+                    _require_str(v.get("label"), "label", v_ctx)
                     _check_enum(v.get("card", "basic"), _VALID_CARD_TYPES, "card", v_ctx)
                     if v.get("stale_after") is not None:
                         _check_positive_int(v["stale_after"], "stale_after", v_ctx)
@@ -151,6 +150,13 @@ def load_config(path: str) -> AppConfig:
                         decimals=v.get("decimals"),
                         card=v.get("card", "basic"),
                     ))
+
+                if t.get("decoder") == "json" and not values:
+                    raise ValueError(
+                        f"'decoder' is 'json' but 'values' is empty in {t_ctx}. "
+                        f"Provide at least one entry in 'values', or use decoder 'plain'."
+                    )
+
                 topics.append(TopicConfig(
                     topic=t["topic"],
                     label=t.get("label", ""),

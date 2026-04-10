@@ -118,3 +118,193 @@ class TestCardField:
         path = _write_config(data)
         cfg = load_config(path)
         assert cfg.brokers[0].areas[0].topics[0].values[0].card == "minmax"
+
+
+def _broker(**overrides):
+    """Minimal valid broker dict, with optional field overrides."""
+    base = {"id": "b", "name": "B", "host": "localhost"}
+    return {**base, **overrides}
+
+
+def _topic(**overrides):
+    base = {"topic": "t/1"}
+    return {**base, **overrides}
+
+
+def _value(**overrides):
+    base = {"json_key": "temp", "label": "Temp"}
+    return {**base, **overrides}
+
+
+def _cfg_with_topic(**topic_overrides):
+    return {"brokers": [_broker(areas=[{"name": "A", "topics": [_topic(**topic_overrides)]}])]}
+
+
+def _cfg_with_value(**value_overrides):
+    return {"brokers": [_broker(areas=[{"name": "A", "topics": [
+        {"topic": "t/1", "decoder": "json", "values": [_value(**value_overrides)]}
+    ]}])]}
+
+
+class TestValidationBroker:
+    def test_missing_id_raises(self):
+        path = _write_config({"brokers": [{"name": "B", "host": "localhost"}]})
+        with pytest.raises(ValueError, match="'id'"):
+            load_config(path)
+
+    def test_empty_id_raises(self):
+        path = _write_config({"brokers": [_broker(id="")]})
+        with pytest.raises(ValueError, match="'id'"):
+            load_config(path)
+
+    def test_missing_name_raises(self):
+        path = _write_config({"brokers": [{"id": "b", "host": "localhost"}]})
+        with pytest.raises(ValueError, match="'name'"):
+            load_config(path)
+
+    def test_missing_host_raises(self):
+        path = _write_config({"brokers": [{"id": "b", "name": "B"}]})
+        with pytest.raises(ValueError, match="'host'"):
+            load_config(path)
+
+    def test_empty_host_raises(self):
+        path = _write_config({"brokers": [_broker(host="")]})
+        with pytest.raises(ValueError, match="'host'"):
+            load_config(path)
+
+    def test_port_zero_raises(self):
+        path = _write_config({"brokers": [_broker(port=0)]})
+        with pytest.raises(ValueError, match="'port'"):
+            load_config(path)
+
+    def test_port_too_high_raises(self):
+        path = _write_config({"brokers": [_broker(port=65536)]})
+        with pytest.raises(ValueError, match="'port'"):
+            load_config(path)
+
+    def test_port_string_raises(self):
+        path = _write_config({"brokers": [_broker(port="1883")]})
+        with pytest.raises(ValueError, match="'port'"):
+            load_config(path)
+
+    def test_port_1_accepted(self):
+        path = _write_config({"brokers": [_broker(port=1)]})
+        cfg = load_config(path)
+        assert cfg.brokers[0].port == 1
+
+    def test_port_65535_accepted(self):
+        path = _write_config({"brokers": [_broker(port=65535)]})
+        cfg = load_config(path)
+        assert cfg.brokers[0].port == 65535
+
+    def test_error_message_contains_broker_id(self):
+        path = _write_config({"brokers": [_broker(id="home-broker", host="")]})
+        with pytest.raises(ValueError, match="home-broker"):
+            load_config(path)
+
+
+class TestValidationTopic:
+    def test_missing_topic_raises(self):
+        path = _write_config({"brokers": [_broker(areas=[{"name": "A", "topics": [{"label": "T"}]}])]})
+        with pytest.raises(ValueError, match="'topic'"):
+            load_config(path)
+
+    def test_invalid_decoder_raises(self):
+        path = _write_config(_cfg_with_topic(decoder="xml"))
+        with pytest.raises(ValueError, match="'decoder'"):
+            load_config(path)
+
+    def test_invalid_card_raises(self):
+        path = _write_config(_cfg_with_topic(card="minnmax"))
+        with pytest.raises(ValueError, match="'card'"):
+            load_config(path)
+
+    def test_stale_after_zero_raises(self):
+        path = _write_config(_cfg_with_topic(stale_after=0))
+        with pytest.raises(ValueError, match="'stale_after'"):
+            load_config(path)
+
+    def test_stale_after_negative_raises(self):
+        path = _write_config(_cfg_with_topic(stale_after=-10))
+        with pytest.raises(ValueError, match="'stale_after'"):
+            load_config(path)
+
+    def test_stale_after_string_raises(self):
+        path = _write_config(_cfg_with_topic(stale_after="60"))
+        with pytest.raises(ValueError, match="'stale_after'"):
+            load_config(path)
+
+    def test_decimals_negative_raises(self):
+        path = _write_config(_cfg_with_topic(decimals=-1))
+        with pytest.raises(ValueError, match="'decimals'"):
+            load_config(path)
+
+    def test_decimals_zero_accepted(self):
+        path = _write_config(_cfg_with_topic(decimals=0))
+        cfg = load_config(path)
+        assert cfg.brokers[0].areas[0].topics[0].decimals == 0
+
+    def test_stale_after_positive_accepted(self):
+        path = _write_config(_cfg_with_topic(stale_after=300))
+        cfg = load_config(path)
+        assert cfg.brokers[0].areas[0].topics[0].stale_after == 300
+
+    def test_error_message_contains_topic_path(self):
+        path = _write_config(_cfg_with_topic(card="bad"))
+        with pytest.raises(ValueError, match="t/1"):
+            load_config(path)
+
+
+class TestValidationValue:
+    def test_missing_json_key_raises(self):
+        path = _write_config(_cfg_with_value(json_key=""))
+        with pytest.raises(ValueError, match="'json_key'"):
+            load_config(path)
+
+    def test_missing_label_raises(self):
+        path = _write_config(_cfg_with_value(label=""))
+        with pytest.raises(ValueError, match="'label'"):
+            load_config(path)
+
+    def test_invalid_card_raises(self):
+        path = _write_config(_cfg_with_value(card="fancy"))
+        with pytest.raises(ValueError, match="'card'"):
+            load_config(path)
+
+    def test_stale_after_zero_raises(self):
+        path = _write_config(_cfg_with_value(stale_after=0))
+        with pytest.raises(ValueError, match="'stale_after'"):
+            load_config(path)
+
+    def test_decimals_negative_raises(self):
+        path = _write_config(_cfg_with_value(decimals=-1))
+        with pytest.raises(ValueError, match="'decimals'"):
+            load_config(path)
+
+    def test_decimals_zero_accepted(self):
+        path = _write_config(_cfg_with_value(decimals=0))
+        cfg = load_config(path)
+        assert cfg.brokers[0].areas[0].topics[0].values[0].decimals == 0
+
+
+class TestValidationFonts:
+    def test_font_size_zero_raises(self):
+        path = _write_config({**BASE, "ui": {"fonts": {"value": 0}}})
+        with pytest.raises(ValueError, match="'value'"):
+            load_config(path)
+
+    def test_font_size_negative_raises(self):
+        path = _write_config({**BASE, "ui": {"fonts": {"label": -4}}})
+        with pytest.raises(ValueError, match="'label'"):
+            load_config(path)
+
+    def test_font_size_string_raises(self):
+        path = _write_config({**BASE, "ui": {"fonts": {"title": "24px"}}})
+        with pytest.raises(ValueError, match="'title'"):
+            load_config(path)
+
+    def test_valid_font_sizes_accepted(self):
+        path = _write_config({**BASE, "ui": {"fonts": {"value": 48, "label": 10}}})
+        cfg = load_config(path)
+        assert cfg.fonts.value == 48
+        assert cfg.fonts.label == 10

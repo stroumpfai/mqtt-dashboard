@@ -58,12 +58,50 @@ class FontConfig:
 DEFAULT_TITLE = "MQTT Dashboard"
 _TITLE_MAX_LEN = 32
 
+_VALID_DECODERS = {"plain", "json"}
+_VALID_CARD_TYPES = {"basic", "minmax"}
+
 
 @dataclass
 class AppConfig:
     brokers: list[BrokerConfig] = field(default_factory=list)
     fonts: FontConfig = field(default_factory=FontConfig)
     title: str = DEFAULT_TITLE
+
+
+# ---------------------------------------------------------------------------
+# Validation helpers
+# ---------------------------------------------------------------------------
+
+def _require(value: object, field: str, ctx: str) -> object:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise ValueError(f"Missing required field {field!r} in {ctx}")
+    return value
+
+
+def _check_enum(value: str, allowed: set[str], field: str, ctx: str) -> str:
+    if value not in allowed:
+        raise ValueError(
+            f"Invalid value {value!r} for {field!r} in {ctx}. "
+            f"Expected one of: {sorted(allowed)}"
+        )
+    return value
+
+
+def _check_positive_int(value: object, field: str, ctx: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(
+            f"{field!r} in {ctx} must be a positive integer, got {value!r}"
+        )
+    return value
+
+
+def _check_non_negative_int(value: object, field: str, ctx: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError(
+            f"{field!r} in {ctx} must be a non-negative integer, got {value!r}"
+        )
+    return value
 
 
 def load_config(path: Optional[str] = None) -> AppConfig:
@@ -75,21 +113,48 @@ def load_config(path: Optional[str] = None) -> AppConfig:
 
     brokers = []
     for b in data.get("brokers", []):
+        b_ctx = f"broker {b.get('id', '?')!r}"
+        _require(b.get("id"), "id", b_ctx)
+        _require(b.get("name"), "name", b_ctx)
+        _require(b.get("host"), "host", b_ctx)
+        port = b.get("port", 1883)
+        if not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535):
+            raise ValueError(
+                f"'port' in {b_ctx} must be an integer between 1 and 65535, got {port!r}"
+            )
+
         areas = []
         for a in b.get("areas", []):
+            a_ctx = f"{b_ctx} / area {a.get('name', '?')!r}"
             topics = []
             for t in a.get("topics", []):
-                values = [
-                    ValueConfig(
+                t_ctx = f"{a_ctx} / topic {t.get('topic', '?')!r}"
+                _require(t.get("topic"), "topic", t_ctx)
+                _check_enum(t.get("decoder", "plain"), _VALID_DECODERS, "decoder", t_ctx)
+                _check_enum(t.get("card", "basic"), _VALID_CARD_TYPES, "card", t_ctx)
+                if t.get("stale_after") is not None:
+                    _check_positive_int(t["stale_after"], "stale_after", t_ctx)
+                if t.get("decimals") is not None:
+                    _check_non_negative_int(t["decimals"], "decimals", t_ctx)
+
+                values = []
+                for v in t.get("values", []):
+                    v_ctx = f"{t_ctx} / value {v.get('json_key', '?')!r}"
+                    _require(v.get("json_key"), "json_key", v_ctx)
+                    _require(v.get("label"), "label", v_ctx)
+                    _check_enum(v.get("card", "basic"), _VALID_CARD_TYPES, "card", v_ctx)
+                    if v.get("stale_after") is not None:
+                        _check_positive_int(v["stale_after"], "stale_after", v_ctx)
+                    if v.get("decimals") is not None:
+                        _check_non_negative_int(v["decimals"], "decimals", v_ctx)
+                    values.append(ValueConfig(
                         json_key=v["json_key"],
                         label=v["label"],
                         unit=v.get("unit"),
                         stale_after=v.get("stale_after"),
                         decimals=v.get("decimals"),
                         card=v.get("card", "basic"),
-                    )
-                    for v in t.get("values", [])
-                ]
+                    ))
                 topics.append(TopicConfig(
                     topic=t["topic"],
                     label=t.get("label", ""),
@@ -106,7 +171,7 @@ def load_config(path: Optional[str] = None) -> AppConfig:
             id=b["id"],
             name=b["name"],
             host=b["host"],
-            port=b.get("port", 1883),
+            port=port,
             username=b.get("username"),
             password=b.get("password"),
             areas=areas,
@@ -114,6 +179,12 @@ def load_config(path: Optional[str] = None) -> AppConfig:
 
     ui_cfg = data.get("ui", {})
     fonts_cfg = ui_cfg.get("fonts", {})
+
+    for font_field in ("title", "area", "label", "value", "unit", "timestamp"):
+        raw = fonts_cfg.get(font_field)
+        if raw is not None:
+            _check_positive_int(raw, font_field, f"ui.fonts.{font_field!r}")
+
     fonts = FontConfig(
         title=fonts_cfg.get("title", FontConfig.title),
         area=fonts_cfg.get("area", FontConfig.area),

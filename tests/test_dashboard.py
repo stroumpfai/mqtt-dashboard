@@ -56,6 +56,12 @@ class MockLabel:
             self._classes.discard(remove)
         return self
 
+    def style(self, *args, **kwargs) -> "MockLabel":
+        return self
+
+    def props(self, *args, **kwargs) -> "MockLabel":
+        return self
+
 
 class MockChart:
     """Minimal stand-in for nicegui ui.echart."""

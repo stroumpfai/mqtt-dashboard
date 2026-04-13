@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import AsyncGenerator
 
+from influxdb_client import Point
 from influxdb_client.client.influxdb_client_async import InfluxDBClientAsync
 
 MEASUREMENT = "mqtt_value"
@@ -47,8 +48,6 @@ class InfluxWriter:
         value: float,
         timestamp: datetime,
     ) -> None:
-        from influxdb_client import Point
-
         point = (
             Point(MEASUREMENT)
             .tag("broker_id", broker_id)

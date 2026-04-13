@@ -23,6 +23,9 @@ sys.modules["influxdb_client.client.influxdb_client_async"] = _influxdb_client_a
 _influxdb_client_async_mock.InfluxDBClientAsync = _influx_client_async_cls
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
+# Remove any stale mock injected by other test modules (e.g. test_dashboard.py
+# sets sys.modules["influx"] = MagicMock() to stub dashboard imports).
+sys.modules.pop("influx", None)
 
 from influx import (  # noqa: E402
     InfluxDBConfig,
@@ -117,16 +120,17 @@ class TestInfluxWriterWriteValue:
         client = _make_client()
         writer = InfluxWriter(client, _make_config())
 
-        # Mock Point so we can inspect tag/field calls
+        # Patch influx.Point directly so the test is immune to sys.modules ordering.
         point_mock = MagicMock()
         point_mock.tag.return_value = point_mock
         point_mock.field.return_value = point_mock
         point_mock.time.return_value = point_mock
         point_cls_mock = MagicMock(return_value=point_mock)
-        _influxdb_client_mock.Point = point_cls_mock
 
+        import influx as _influx_module
         ts = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-        asyncio.run(writer.write_value("broker1", "home/temp", "plain", 22.5, ts))
+        with patch.object(_influx_module, "Point", point_cls_mock):
+            asyncio.run(writer.write_value("broker1", "home/temp", "plain", 22.5, ts))
         return client, point_cls_mock, point_mock
 
     def test_writes_correct_measurement(self):

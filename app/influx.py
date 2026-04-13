@@ -144,3 +144,15 @@ async def open_writer(config: InfluxDBConfig) -> AsyncGenerator[InfluxWriter, No
         org=config.org,
     ) as client:
         yield InfluxWriter(client, config)
+
+
+async def create_writer(config: InfluxDBConfig) -> InfluxWriter:
+    """Open a long-lived InfluxDB connection. Call close_writer() when done."""
+    client = InfluxDBClientAsync(url=config.url, token=config.token, org=config.org)
+    await client.__aenter__()
+    return InfluxWriter(client, config)
+
+
+async def close_writer(writer: InfluxWriter) -> None:
+    """Close the underlying InfluxDB connection opened by create_writer()."""
+    await writer._client.__aexit__(None, None, None)

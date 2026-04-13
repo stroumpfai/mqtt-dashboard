@@ -11,7 +11,7 @@ class ValueConfig:
     unit: str | None = None
     stale_after: int | None = None  # seconds before value is considered stale
     decimals: int | None = None     # decimal places to round float values to
-    card: str = "basic"             # card type: "basic" or "minmax"
+    card: list[str] = field(default_factory=lambda: ["basic"])  # card types
 
 
 @dataclass
@@ -23,7 +23,7 @@ class TopicConfig:
     decoder: str = "plain"
     values: list[ValueConfig] = field(default_factory=list)
     decimals: int | None = None     # decimal places to round float values to
-    card: str = "basic"             # card type: "basic" or "minmax"
+    card: list[str] = field(default_factory=lambda: ["basic"])  # card types
 
 
 @dataclass
@@ -57,7 +57,7 @@ DEFAULT_TITLE = "MQTT Dashboard"
 _TITLE_MAX_LEN = 32
 
 _VALID_DECODERS = {"plain", "json"}
-_VALID_CARD_TYPES = {"basic", "minmax"}
+_VALID_CARD_TYPES = {"basic", "minmax", "sparkline"}
 
 
 @dataclass
@@ -126,7 +126,12 @@ def load_config(path: str) -> AppConfig:
                 t_ctx = f"{a_ctx} / topic {t.get('topic', '?')!r}"
                 _require_str(t.get("topic"), "topic", t_ctx)
                 _check_enum(t.get("decoder", "plain"), _VALID_DECODERS, "decoder", t_ctx)
-                _check_enum(t.get("card", "basic"), _VALID_CARD_TYPES, "card", t_ctx)
+                raw_card = t.get("card", "basic")
+                card_list = raw_card if isinstance(raw_card, list) else [raw_card]
+                if not card_list:
+                    raise ValueError(f"'card' in {t_ctx} must be a non-empty list or string")
+                for c in card_list:
+                    _check_enum(c, _VALID_CARD_TYPES, "card", t_ctx)
                 if t.get("stale_after") is not None:
                     _check_positive_int(t["stale_after"], "stale_after", t_ctx)
                 if t.get("decimals") is not None:
@@ -137,7 +142,12 @@ def load_config(path: str) -> AppConfig:
                     v_ctx = f"{t_ctx} / value {v.get('json_key', '?')!r}"
                     _require_str(v.get("json_key"), "json_key", v_ctx)
                     _require_str(v.get("label"), "label", v_ctx)
-                    _check_enum(v.get("card", "basic"), _VALID_CARD_TYPES, "card", v_ctx)
+                    raw_v_card = v.get("card", "basic")
+                    v_card_list = raw_v_card if isinstance(raw_v_card, list) else [raw_v_card]
+                    if not v_card_list:
+                        raise ValueError(f"'card' in {v_ctx} must be a non-empty list or string")
+                    for c in v_card_list:
+                        _check_enum(c, _VALID_CARD_TYPES, "card", v_ctx)
                     if v.get("stale_after") is not None:
                         _check_positive_int(v["stale_after"], "stale_after", v_ctx)
                     if v.get("decimals") is not None:
@@ -148,7 +158,7 @@ def load_config(path: str) -> AppConfig:
                         unit=v.get("unit"),
                         stale_after=v.get("stale_after"),
                         decimals=v.get("decimals"),
-                        card=v.get("card", "basic"),
+                        card=v_card_list,
                     ))
 
                 if t.get("decoder") == "json" and not values:
@@ -165,7 +175,7 @@ def load_config(path: str) -> AppConfig:
                     decoder=t.get("decoder", "plain"),
                     values=values,
                     decimals=t.get("decimals"),
-                    card=t.get("card", "basic"),
+                    card=card_list,
                 ))
             areas.append(AreaConfig(name=a["name"], topics=topics))
 

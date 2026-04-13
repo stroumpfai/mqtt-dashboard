@@ -98,26 +98,26 @@ class TestCardField:
     def test_topic_card_defaults_to_basic(self):
         path = _write_config(BROKER_WITH_TOPIC)
         cfg = load_config(path)
-        assert cfg.brokers[0].areas[0].topics[0].card == "basic"
+        assert cfg.brokers[0].areas[0].topics[0].card == ["basic"]
 
     def test_topic_card_minmax_loaded(self):
         data = json.loads(json.dumps(BROKER_WITH_TOPIC))
         data["brokers"][0]["areas"][0]["topics"][0]["card"] = "minmax"
         path = _write_config(data)
         cfg = load_config(path)
-        assert cfg.brokers[0].areas[0].topics[0].card == "minmax"
+        assert cfg.brokers[0].areas[0].topics[0].card == ["minmax"]
 
     def test_value_card_defaults_to_basic(self):
         path = _write_config(BROKER_WITH_JSON_TOPIC)
         cfg = load_config(path)
-        assert cfg.brokers[0].areas[0].topics[0].values[0].card == "basic"
+        assert cfg.brokers[0].areas[0].topics[0].values[0].card == ["basic"]
 
     def test_value_card_minmax_loaded(self):
         data = json.loads(json.dumps(BROKER_WITH_JSON_TOPIC))
         data["brokers"][0]["areas"][0]["topics"][0]["values"][0]["card"] = "minmax"
         path = _write_config(data)
         cfg = load_config(path)
-        assert cfg.brokers[0].areas[0].topics[0].values[0].card == "minmax"
+        assert cfg.brokers[0].areas[0].topics[0].values[0].card == ["minmax"]
 
 
 def _broker(**overrides):
@@ -308,3 +308,47 @@ class TestValidationFonts:
         cfg = load_config(path)
         assert cfg.fonts.value == 48
         assert cfg.fonts.label == 10
+
+
+class TestCardFieldList:
+    def test_topic_card_sparkline_string(self):
+        """String 'sparkline' is normalised to ['sparkline']."""
+        path = _write_config(_cfg_with_topic(card="sparkline"))
+        cfg = load_config(path)
+        assert cfg.brokers[0].areas[0].topics[0].card == ["sparkline"]
+
+    def test_topic_card_list_basic_sparkline(self):
+        """List ['basic', 'sparkline'] is accepted and preserved."""
+        path = _write_config(_cfg_with_topic(card=["basic", "sparkline"]))
+        cfg = load_config(path)
+        assert cfg.brokers[0].areas[0].topics[0].card == ["basic", "sparkline"]
+
+    def test_topic_card_list_minmax(self):
+        """List ['minmax'] is accepted."""
+        path = _write_config(_cfg_with_topic(card=["minmax"]))
+        cfg = load_config(path)
+        assert cfg.brokers[0].areas[0].topics[0].card == ["minmax"]
+
+    def test_topic_card_list_all_types(self):
+        """All three card types together are accepted."""
+        path = _write_config(_cfg_with_topic(card=["basic", "minmax", "sparkline"]))
+        cfg = load_config(path)
+        assert cfg.brokers[0].areas[0].topics[0].card == ["basic", "minmax", "sparkline"]
+
+    def test_topic_card_empty_list_raises(self):
+        """An empty list is rejected."""
+        path = _write_config(_cfg_with_topic(card=[]))
+        with pytest.raises(ValueError, match="'card'"):
+            load_config(path)
+
+    def test_topic_card_invalid_in_list_raises(self):
+        """A list containing an invalid type is rejected."""
+        path = _write_config(_cfg_with_topic(card=["basic", "invalid"]))
+        with pytest.raises(ValueError, match="'card'"):
+            load_config(path)
+
+    def test_value_card_sparkline_list(self):
+        """['sparkline'] is valid for ValueConfig.card."""
+        path = _write_config(_cfg_with_value(card=["sparkline"]))
+        cfg = load_config(path)
+        assert cfg.brokers[0].areas[0].topics[0].values[0].card == ["sparkline"]

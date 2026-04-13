@@ -3,22 +3,40 @@ from __future__ import annotations
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+# ---------------------------------------------------------------------------
 # Mock nicegui before importing anything that depends on it.
+# ---------------------------------------------------------------------------
 _nicegui_mock = MagicMock()
 sys.modules["nicegui"] = _nicegui_mock
 sys.modules["nicegui.ui"] = _nicegui_mock.ui
 
+# Mock influx so it can be imported without a real InfluxDB connection.
+_influx_mock = MagicMock()
+sys.modules["influx"] = _influx_mock
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
 
-from history import HistoryStore
-from ui.dashboard import update_label, update_minmax_label, SlotEntry, MinMaxEntry
+from ui.dashboard import (  # noqa: E402
+    SlotEntry,
+    MinMaxEntry,
+    SparklineEntry,
+    update_label,
+    update_minmax_label,
+    update_sparkline_label,
+    build_dashboard,
+    slots_for_topic,
+)
 
 T0 = datetime(2026, 1, 1, 12, 0, 0)
 
+
+# ---------------------------------------------------------------------------
+# Minimal label / echart stand-ins
+# ---------------------------------------------------------------------------
 
 class MockLabel:
     """Minimal stand-in for nicegui ui.label, tracking text and CSS classes."""
@@ -39,157 +57,515 @@ class MockLabel:
         return self
 
 
-def _basic_entry(stale_after=None, decoder="plain", decimals=None):
+class MockChart:
+    """Minimal stand-in for nicegui ui.echart."""
+
+    def __init__(self):
+        self.options = {"series": [{"data": []}]}
+        self._updated = False
+
+    def update(self):
+        self._updated = True
+
+    def classes(self, *args, **kwargs):
+        return self
+
+    def style(self, *args, **kwargs):
+        return self
+
+
+# ---------------------------------------------------------------------------
+# Entry helper factories
+# ---------------------------------------------------------------------------
+
+def _basic_entry(stale_after=None, decimals=None):
     vl, tl = MockLabel(), MockLabel()
-    return vl, tl, SlotEntry(vl, tl, stale_after, decoder, decimals)
+    return vl, tl, SlotEntry(vl, tl, stale_after, decimals)
 
 
-def _minmax_entry(stale_after=None, decoder="plain", decimals=None):
+def _minmax_entry(stale_after=None, decimals=None):
     vl, tl, agl, mnl, mxl = MockLabel(), MockLabel(), MockLabel(), MockLabel(), MockLabel()
-    return vl, tl, agl, mnl, mxl, MinMaxEntry(vl, tl, agl, mnl, mxl, stale_after, decoder, decimals)
+    return vl, tl, agl, mnl, mxl, MinMaxEntry(vl, tl, agl, mnl, mxl, stale_after, decimals)
+
+
+def _sparkline_entry(stale_after=None, decimals=None):
+    vl, tl, agl, mnl, mxl = MockLabel(), MockLabel(), MockLabel(), MockLabel(), MockLabel()
+    chart = MockChart()
+    return vl, tl, agl, mnl, mxl, chart, SparklineEntry(
+        vl, tl, agl, mnl, mxl, chart, stale_after, decimals
+    )
+
+
+# ---------------------------------------------------------------------------
+# InfluxWriter mock factory
+# ---------------------------------------------------------------------------
+
+def _make_writer(last=None, minmax=(None, None, None), sparkline=None):
+    writer = MagicMock()
+    writer.query_last = AsyncMock(return_value=last)
+    writer.query_minmax = AsyncMock(return_value=minmax)
+    writer.query_sparkline = AsyncMock(return_value=sparkline or [])
+    return writer
 
 
 KEY = ("b", "t", "")
 
 
+# ---------------------------------------------------------------------------
+# Tests: update_label
+# ---------------------------------------------------------------------------
+
 class TestUpdateLabel:
-    def test_sets_value_and_time(self):
+    @pytest.mark.asyncio
+    async def test_sets_value_and_time(self):
         vl, tl, entry = _basic_entry()
-        update_label({KEY: entry}, "b", "t", "", "23.5", T0)
+        writer = _make_writer(last=(23.5, T0))
+        await update_label({KEY: entry}, writer, "b", "t", "")
         assert vl.text == "23.5"
         assert tl.text == T0.strftime("%H:%M:%S")
 
-    def test_unknown_key_is_noop(self):
-        update_label({}, "b", "t", "", "23.5", T0)  # must not raise
+    @pytest.mark.asyncio
+    async def test_unknown_key_is_noop(self):
+        writer = _make_writer()
+        await update_label({}, writer, "b", "t", "")  # must not raise
 
-    def test_decimals_applied(self):
+    @pytest.mark.asyncio
+    async def test_query_last_none_is_noop(self):
+        vl, tl, entry = _basic_entry()
+        writer = _make_writer(last=None)
+        await update_label({KEY: entry}, writer, "b", "t", "")
+        assert vl.text == ""  # unchanged default
+
+    @pytest.mark.asyncio
+    async def test_decimals_applied(self):
         vl, tl, entry = _basic_entry(decimals=1)
-        update_label({KEY: entry}, "b", "t", "", "23.456", T0)
+        writer = _make_writer(last=(23.456, T0))
+        await update_label({KEY: entry}, writer, "b", "t", "")
         assert vl.text == "23.5"
 
-    def test_not_stale_sets_normal_classes(self):
+    @pytest.mark.asyncio
+    async def test_decimals_none_integer_value(self):
+        vl, tl, entry = _basic_entry(decimals=None)
+        writer = _make_writer(last=(42.0, T0))
+        await update_label({KEY: entry}, writer, "b", "t", "")
+        assert vl.text == "42"
+
+    @pytest.mark.asyncio
+    async def test_not_stale_sets_normal_classes(self):
         vl, tl, entry = _basic_entry(stale_after=60)
         now = T0 + timedelta(seconds=30)
-        update_label({KEY: entry}, "b", "t", "", "23.5", T0, now=now)
+        writer = _make_writer(last=(23.5, T0))
+        await update_label({KEY: entry}, writer, "b", "t", "", now=now)
         assert "text-grey-9" in vl._classes
         assert "text-grey-4" not in vl._classes
         assert "text-grey-4" in tl._classes
         assert "text-negative" not in tl._classes
 
-    def test_stale_sets_stale_classes(self):
+    @pytest.mark.asyncio
+    async def test_stale_sets_stale_classes(self):
         vl, tl, entry = _basic_entry(stale_after=60)
         now = T0 + timedelta(seconds=90)
-        update_label({KEY: entry}, "b", "t", "", "23.5", T0, now=now)
+        writer = _make_writer(last=(23.5, T0))
+        await update_label({KEY: entry}, writer, "b", "t", "", now=now)
         assert "text-grey-4" in vl._classes
         assert "text-grey-9" not in vl._classes
         assert "text-negative" in tl._classes
         assert "text-grey-4" not in tl._classes
 
-    def test_stale_classes_cleared_on_recovery(self):
+    @pytest.mark.asyncio
+    async def test_stale_classes_cleared_on_recovery(self):
         vl, tl, entry = _basic_entry(stale_after=60)
         # Mark stale first
-        update_label({KEY: entry}, "b", "t", "", "23.5", T0, now=T0 + timedelta(seconds=90))
+        writer = _make_writer(last=(23.5, T0))
+        await update_label({KEY: entry}, writer, "b", "t", "", now=T0 + timedelta(seconds=90))
         assert "text-grey-4" in vl._classes
         # Fresh update arrives
         t1 = T0 + timedelta(seconds=91)
-        update_label({KEY: entry}, "b", "t", "", "24.0", t1, now=t1 + timedelta(seconds=1))
+        writer2 = _make_writer(last=(24.0, t1))
+        await update_label({KEY: entry}, writer2, "b", "t", "", now=t1 + timedelta(seconds=1))
         assert "text-grey-9" in vl._classes
         assert "text-grey-4" not in vl._classes
         assert "text-negative" not in tl._classes
 
-    def test_staleness_skipped_without_now(self):
+    @pytest.mark.asyncio
+    async def test_staleness_skipped_without_now(self):
         vl, tl, entry = _basic_entry(stale_after=60)
-        update_label({KEY: entry}, "b", "t", "", "23.5", T0)  # no now
+        writer = _make_writer(last=(23.5, T0))
+        await update_label({KEY: entry}, writer, "b", "t", "")  # no now
         assert "text-grey-4" not in vl._classes
         assert "text-grey-9" not in vl._classes
 
-    def test_staleness_skipped_without_stale_after(self):
+    @pytest.mark.asyncio
+    async def test_staleness_skipped_without_stale_after(self):
         vl, tl, entry = _basic_entry(stale_after=None)
         now = T0 + timedelta(hours=999)
-        update_label({KEY: entry}, "b", "t", "", "23.5", T0, now=now)
+        writer = _make_writer(last=(23.5, T0))
+        await update_label({KEY: entry}, writer, "b", "t", "", now=now)
         assert "text-grey-4" not in vl._classes
 
-    def test_json_decoder_extracts_key(self):
-        key = ("b", "t", "temp")
-        vl, tl, entry = _basic_entry(decoder="json")
-        update_label({key: entry}, "b", "t", "temp", '{"temp": 19.5}', T0)
-        assert vl.text == "19.5"
-
-    def test_stale_at_exact_threshold_is_not_stale(self):
+    @pytest.mark.asyncio
+    async def test_stale_at_exact_threshold_is_not_stale(self):
         # Exactly at the threshold is not stale (uses >, not >=)
         vl, tl, entry = _basic_entry(stale_after=60)
         now = T0 + timedelta(seconds=60)
-        update_label({KEY: entry}, "b", "t", "", "23.5", T0, now=now)
+        writer = _make_writer(last=(23.5, T0))
+        await update_label({KEY: entry}, writer, "b", "t", "", now=now)
         assert "text-grey-9" in vl._classes
         assert "text-grey-4" not in vl._classes
 
+    @pytest.mark.asyncio
+    async def test_query_last_called_with_correct_args(self):
+        vl, tl, entry = _basic_entry()
+        writer = _make_writer(last=(1.0, T0))
+        await update_label({KEY: entry}, writer, "b", "t", "")
+        writer.query_last.assert_awaited_once_with("b", "t", "")
+
+
+# ---------------------------------------------------------------------------
+# Tests: update_minmax_label
+# ---------------------------------------------------------------------------
 
 class TestUpdateMinmaxLabel:
-    def test_sets_current_value_and_time(self):
+    @pytest.mark.asyncio
+    async def test_sets_current_value_and_time(self):
         vl, tl, agl, mnl, mxl, entry = _minmax_entry()
-        update_minmax_label({KEY: entry}, {}, "b", "t", "", "42.0", T0, now=T0)
-        assert vl.text == "42.0"
+        writer = _make_writer(last=(42.0, T0))
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "", now=T0)
+        assert vl.text == "42"
         assert tl.text == T0.strftime("%H:%M:%S")
 
-    def test_unknown_key_is_noop(self):
-        update_minmax_label({}, {}, "b", "t", "", "42.0", T0, now=T0)  # must not raise
+    @pytest.mark.asyncio
+    async def test_unknown_key_is_noop(self):
+        writer = _make_writer()
+        await update_minmax_label({}, writer, "b", "t", "", now=T0)  # must not raise
 
-    def test_records_unrounded_value_to_history(self):
-        """History stores the raw extracted value, not the decimals-rounded display string."""
-        vl, tl, agl, mnl, mxl, entry = _minmax_entry(decimals=0)
-        h: HistoryStore = {}
-        update_minmax_label({KEY: entry}, h, "b", "t", "", "23.7", T0, now=T0)
-        assert vl.text == "24"          # display is rounded
-        assert h[("b", "t", "")][0][1] == pytest.approx(23.7)  # stored value is raw
-
-    def test_min_max_updated_from_multiple_calls(self):
+    @pytest.mark.asyncio
+    async def test_query_last_none_is_noop(self):
         vl, tl, agl, mnl, mxl, entry = _minmax_entry()
-        h: HistoryStore = {}
-        t1, t2, t3 = T0, T0 + timedelta(minutes=1), T0 + timedelta(minutes=2)
-        update_minmax_label({KEY: entry}, h, "b", "t", "", "5.0", t1, now=t1)
-        update_minmax_label({KEY: entry}, h, "b", "t", "", "3.0", t2, now=t2)
-        update_minmax_label({KEY: entry}, h, "b", "t", "", "7.0", t3, now=t3)
+        writer = _make_writer(last=None)
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "")
+        assert vl.text == ""  # unchanged
+
+    @pytest.mark.asyncio
+    async def test_minmax_labels_updated(self):
+        vl, tl, agl, mnl, mxl, entry = _minmax_entry()
+        writer = _make_writer(last=(10.0, T0), minmax=(3.0, 7.0, 5.0))
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "", now=T0)
         assert mnl.text == "3"
         assert mxl.text == "7"
+        assert agl.text == "5"
 
-    def test_stale_sets_stale_classes(self):
+    @pytest.mark.asyncio
+    async def test_minmax_none_shows_dash(self):
+        vl, tl, agl, mnl, mxl, entry = _minmax_entry()
+        writer = _make_writer(last=(10.0, T0), minmax=(None, None, None))
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "", now=T0)
+        assert agl.text == "—"
+        assert mnl.text == "—"
+        assert mxl.text == "—"
+
+    @pytest.mark.asyncio
+    async def test_decimals_applied_to_display(self):
+        vl, tl, agl, mnl, mxl, entry = _minmax_entry(decimals=1)
+        writer = _make_writer(last=(3.14159, T0), minmax=(1.111, 9.999, 5.555))
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "", now=T0)
+        assert vl.text == "3.1"
+        assert mnl.text == "1.1"
+        assert mxl.text == "10.0"
+        assert agl.text == "5.6"
+
+    @pytest.mark.asyncio
+    async def test_stale_sets_stale_classes(self):
         vl, tl, agl, mnl, mxl, entry = _minmax_entry(stale_after=60)
         now = T0 + timedelta(seconds=90)
-        update_minmax_label({KEY: entry}, {}, "b", "t", "", "10.0", T0, now=now)
+        writer = _make_writer(last=(10.0, T0))
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "", now=now)
         assert "text-grey-4" in vl._classes
         assert "text-negative" in tl._classes
 
-    def test_not_stale_sets_normal_classes(self):
+    @pytest.mark.asyncio
+    async def test_not_stale_sets_normal_classes(self):
         vl, tl, agl, mnl, mxl, entry = _minmax_entry(stale_after=60)
         now = T0 + timedelta(seconds=10)
-        update_minmax_label({KEY: entry}, {}, "b", "t", "", "10.0", T0, now=now)
+        writer = _make_writer(last=(10.0, T0))
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "", now=now)
         assert "text-grey-9" in vl._classes
         assert "text-grey-4" not in vl._classes
 
-    def test_ago_label_shows_dash_when_no_24h_data(self):
+    @pytest.mark.asyncio
+    async def test_both_queries_called(self):
         vl, tl, agl, mnl, mxl, entry = _minmax_entry()
-        h: HistoryStore = {}
-        update_minmax_label({KEY: entry}, h, "b", "t", "", "10.0", T0, now=T0)
-        assert agl.text == "-"
+        writer = _make_writer(last=(1.0, T0))
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "")
+        writer.query_last.assert_awaited_once_with("b", "t", "")
+        writer.query_minmax.assert_awaited_once_with("b", "t", "")
 
-    def test_decimals_applied_to_display_not_history(self):
-        """decimals affects the display value but not what is stored in history."""
-        vl, tl, agl, mnl, mxl, entry = _minmax_entry(decimals=1)
-        h: HistoryStore = {}
-        update_minmax_label({KEY: entry}, h, "b", "t", "", "3.14159", T0, now=T0)
-        assert vl.text == "3.1"
-        assert h[("b", "t", "")][0][1] == pytest.approx(3.14159)
 
-    def test_skip_history_omits_record_and_stats(self):
-        """skip_history=True skips history recording and stat label updates."""
-        vl, tl, agl, mnl, mxl, entry = _minmax_entry()
-        h: HistoryStore = {}
-        # First call records and sets stat labels
-        update_minmax_label({KEY: entry}, h, "b", "t", "", "5.0", T0, now=T0)
-        assert mnl.text == "5"
-        # Second call with skip_history: history and stat labels unchanged
-        t1 = T0 + timedelta(minutes=1)
-        update_minmax_label({KEY: entry}, h, "b", "t", "", "99.0", t1, now=t1, skip_history=True)
-        assert vl.text == "99.0"          # display value still updates
-        assert len(h[("b", "t", "")]) == 1  # no new sample added
-        assert mnl.text == "5"             # stat labels unchanged
+# ---------------------------------------------------------------------------
+# Tests: update_sparkline_label
+# ---------------------------------------------------------------------------
+
+class TestUpdateSparklineLabel:
+    @pytest.mark.asyncio
+    async def test_sets_value_and_time(self):
+        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
+        writer = _make_writer(last=(99.0, T0))
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "")
+        assert vl.text == "99"
+        assert tl.text == T0.strftime("%H:%M:%S")
+
+    @pytest.mark.asyncio
+    async def test_unknown_key_is_noop(self):
+        writer = _make_writer()
+        await update_sparkline_label({}, writer, "b", "t", "")  # must not raise
+
+    @pytest.mark.asyncio
+    async def test_query_last_none_is_noop(self):
+        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
+        writer = _make_writer(last=None)
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "")
+        assert vl.text == ""  # unchanged
+
+    @pytest.mark.asyncio
+    async def test_minmax_labels_updated(self):
+        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
+        writer = _make_writer(last=(5.0, T0), minmax=(1.0, 9.0, 4.0))
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "", now=T0)
+        assert mnl.text == "1"
+        assert mxl.text == "9"
+        assert agl.text == "4"
+
+    @pytest.mark.asyncio
+    async def test_minmax_none_shows_dash(self):
+        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
+        writer = _make_writer(last=(5.0, T0), minmax=(None, None, None))
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "")
+        assert agl.text == "—"
+        assert mnl.text == "—"
+        assert mxl.text == "—"
+
+    @pytest.mark.asyncio
+    async def test_chart_data_populated(self):
+        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
+        t1 = datetime(2026, 1, 1, 10, 0, 0)
+        t2 = datetime(2026, 1, 1, 11, 0, 0)
+        points = [(t1, 1.5), (t2, 2.5)]
+        writer = _make_writer(last=(2.5, T0), sparkline=points)
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "")
+        data = chart.options["series"][0]["data"]
+        assert len(data) == 2
+        assert data[0] == [int(t1.timestamp() * 1000), 1.5]
+        assert data[1] == [int(t2.timestamp() * 1000), 2.5]
+
+    @pytest.mark.asyncio
+    async def test_chart_update_called(self):
+        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
+        writer = _make_writer(last=(1.0, T0))
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "")
+        assert chart._updated
+
+    @pytest.mark.asyncio
+    async def test_all_three_queries_called(self):
+        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
+        writer = _make_writer(last=(1.0, T0))
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "sl")
+        writer.query_last.assert_awaited_once_with("b", "t", "sl")
+        writer.query_minmax.assert_awaited_once_with("b", "t", "sl")
+        writer.query_sparkline.assert_awaited_once_with("b", "t", "sl")
+
+    @pytest.mark.asyncio
+    async def test_stale_sets_stale_classes(self):
+        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry(stale_after=60)
+        now = T0 + timedelta(seconds=90)
+        writer = _make_writer(last=(1.0, T0))
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "", now=now)
+        assert "text-grey-4" in vl._classes
+        assert "text-negative" in tl._classes
+
+    @pytest.mark.asyncio
+    async def test_decimals_applied(self):
+        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry(decimals=2)
+        writer = _make_writer(last=(3.14159, T0))
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "")
+        assert vl.text == "3.14"
+
+
+# ---------------------------------------------------------------------------
+# Tests: build_dashboard
+# ---------------------------------------------------------------------------
+
+class TestBuildDashboard:
+    """Tests for build_dashboard using mocked NiceGUI."""
+
+    def _make_config(self, card_types, decoder="plain", use_values=False):
+        """Create a minimal AppConfig with one broker, one area, one topic."""
+        from config import AppConfig, BrokerConfig, AreaConfig, TopicConfig, ValueConfig, FontConfig
+
+        if use_values:
+            topic = TopicConfig(
+                topic="t/test",
+                decoder="json",
+                values=[ValueConfig(
+                    json_key="temp",
+                    label="Temp",
+                    unit="°C",
+                    card=card_types,
+                )],
+            )
+        else:
+            topic = TopicConfig(
+                topic="t/test",
+                label="Test",
+                decoder=decoder,
+                card=card_types,
+            )
+        area = AreaConfig(name="Area", topics=[topic])
+        broker = BrokerConfig(id="b1", name="Broker 1", host="localhost", areas=[area])
+        return AppConfig(brokers=[broker], fonts=FontConfig())
+
+    def _patch_ui(self):
+        """Return a context manager that patches nicegui ui calls used by build_dashboard."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def _ctx():
+            label_mock = MagicMock(return_value=MockLabel())
+            chart_mock = MagicMock()
+
+            def make_chart(options):
+                m = MockChart()
+                m.options = options
+                wrapper = MagicMock()
+                wrapper.classes = MagicMock(return_value=wrapper)
+                wrapper.style = MagicMock(return_value=wrapper)
+                # Expose the chart data via options
+                wrapper.options = m.options
+                wrapper.update = m.update
+                return wrapper
+
+            chart_mock.side_effect = make_chart
+
+            ctx_mock = MagicMock()
+            ctx_mock.__enter__ = MagicMock(return_value=ctx_mock)
+            ctx_mock.__exit__ = MagicMock(return_value=False)
+
+            lbl = MockLabel()
+            label_mock.return_value = lbl
+
+            with patch("ui.dashboard.ui") as mock_ui:
+                mock_ui.query.return_value = MagicMock()
+                mock_ui.column.return_value = ctx_mock
+                mock_ui.row.return_value = ctx_mock
+                mock_ui.card.return_value = ctx_mock
+                mock_ui.tab_panel.return_value = ctx_mock
+                mock_ui.tab_panels.return_value = ctx_mock
+                mock_ui.tabs.return_value = ctx_mock
+                mock_ui.element.return_value = ctx_mock
+                mock_ui.separator.return_value = MagicMock()
+                mock_ui.label = label_mock
+                mock_ui.tab = MagicMock(return_value=MagicMock())
+                mock_ui.echart = chart_mock
+                yield mock_ui
+
+        return _ctx()
+
+    def test_basic_card_creates_label_map_entry(self):
+        config = self._make_config(["basic"])
+        with self._patch_ui():
+            label_map, minmax_map, sparkline_map = build_dashboard(config)
+        assert ("b1", "t/test", "") in label_map
+        assert ("b1", "t/test", "") not in minmax_map
+        assert ("b1", "t/test", "") not in sparkline_map
+
+    def test_minmax_card_creates_minmax_map_entry(self):
+        config = self._make_config(["minmax"])
+        with self._patch_ui():
+            label_map, minmax_map, sparkline_map = build_dashboard(config)
+        assert ("b1", "t/test", "") not in label_map
+        assert ("b1", "t/test", "") in minmax_map
+        assert ("b1", "t/test", "") not in sparkline_map
+
+    def test_sparkline_card_creates_sparkline_map_entry(self):
+        config = self._make_config(["sparkline"])
+        with self._patch_ui():
+            label_map, minmax_map, sparkline_map = build_dashboard(config)
+        assert ("b1", "t/test", "") not in label_map
+        assert ("b1", "t/test", "") not in minmax_map
+        assert ("b1", "t/test", "") in sparkline_map
+
+    def test_multiple_card_types_create_entries_in_both_maps(self):
+        config = self._make_config(["basic", "sparkline"])
+        with self._patch_ui():
+            label_map, minmax_map, sparkline_map = build_dashboard(config)
+        assert ("b1", "t/test", "") in label_map
+        assert ("b1", "t/test", "") in sparkline_map
+        assert ("b1", "t/test", "") not in minmax_map
+
+    def test_returns_three_tuple(self):
+        config = self._make_config(["basic"])
+        with self._patch_ui():
+            result = build_dashboard(config)
+        assert len(result) == 3
+
+    def test_json_values_use_json_key(self):
+        config = self._make_config(["basic"], use_values=True)
+        with self._patch_ui():
+            label_map, minmax_map, sparkline_map = build_dashboard(config)
+        assert ("b1", "t/test", "temp") in label_map
+
+    def test_json_sparkline_uses_json_key(self):
+        config = self._make_config(["sparkline"], use_values=True)
+        with self._patch_ui():
+            label_map, minmax_map, sparkline_map = build_dashboard(config)
+        assert ("b1", "t/test", "temp") in sparkline_map
+
+
+# ---------------------------------------------------------------------------
+# Tests: slots_for_topic
+# ---------------------------------------------------------------------------
+
+class TestSlotsForTopic:
+    def test_returns_matching_slot_keys(self):
+        vl, tl, entry = _basic_entry()
+        label_map = {
+            ("b1", "home/temp", "temperature"): entry,
+            ("b1", "home/temp", "humidity"): entry,
+            ("b2", "home/temp", "temperature"): entry,
+        }
+        result = slots_for_topic(label_map, "b1", "home/temp")
+        assert sorted(result) == ["humidity", "temperature"]
+
+    def test_no_match_returns_empty(self):
+        vl, tl, entry = _basic_entry()
+        label_map = {("b1", "home/temp", "val"): entry}
+        result = slots_for_topic(label_map, "b2", "home/temp")
+        assert result == []
+
+    def test_empty_map_returns_empty(self):
+        assert slots_for_topic({}, "b1", "t") == []
+
+
+# ---------------------------------------------------------------------------
+# Tests: _format helper (tested indirectly, but expose directly for clarity)
+# ---------------------------------------------------------------------------
+
+class TestFormat:
+    def test_integer_value_no_decimals(self):
+        from ui.dashboard import _format
+        assert _format(42.0, None) == "42"
+
+    def test_float_value_no_decimals(self):
+        from ui.dashboard import _format
+        assert _format(3.14, None) == "3.14"
+
+    def test_decimals_zero(self):
+        from ui.dashboard import _format
+        assert _format(23.7, 0) == "24"
+
+    def test_decimals_two(self):
+        from ui.dashboard import _format
+        assert _format(3.14159, 2) == "3.14"
+
+    def test_negative_value(self):
+        from ui.dashboard import _format
+        assert _format(-5.5, 1) == "-5.5"

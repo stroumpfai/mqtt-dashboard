@@ -114,7 +114,7 @@ def _make_writer(last=None, minmax=(None, None, None), sparkline=None):
     return writer
 
 
-KEY = ("b", "t", "")
+KEY = ("b", "t", "plain")
 
 
 # ---------------------------------------------------------------------------
@@ -126,34 +126,34 @@ class TestUpdateLabel:
     async def test_sets_value_and_time(self):
         vl, tl, entry = _basic_entry()
         writer = _make_writer(last=(23.5, T0))
-        await update_label({KEY: entry}, writer, "b", "t", "")
+        await update_label({KEY: entry}, writer, "b", "t", "plain")
         assert vl.text == "23.5"
         assert tl.text == T0.strftime("%H:%M:%S")
 
     @pytest.mark.asyncio
     async def test_unknown_key_is_noop(self):
         writer = _make_writer()
-        await update_label({}, writer, "b", "t", "")  # must not raise
+        await update_label({}, writer, "b", "t", "plain")  # must not raise
 
     @pytest.mark.asyncio
     async def test_query_last_none_is_noop(self):
         vl, tl, entry = _basic_entry()
         writer = _make_writer(last=None)
-        await update_label({KEY: entry}, writer, "b", "t", "")
+        await update_label({KEY: entry}, writer, "b", "t", "plain")
         assert vl.text == ""  # unchanged default
 
     @pytest.mark.asyncio
     async def test_decimals_applied(self):
         vl, tl, entry = _basic_entry(decimals=1)
         writer = _make_writer(last=(23.456, T0))
-        await update_label({KEY: entry}, writer, "b", "t", "")
+        await update_label({KEY: entry}, writer, "b", "t", "plain")
         assert vl.text == "23.5"
 
     @pytest.mark.asyncio
     async def test_decimals_none_integer_value(self):
         vl, tl, entry = _basic_entry(decimals=None)
         writer = _make_writer(last=(42.0, T0))
-        await update_label({KEY: entry}, writer, "b", "t", "")
+        await update_label({KEY: entry}, writer, "b", "t", "plain")
         assert vl.text == "42"
 
     @pytest.mark.asyncio
@@ -161,7 +161,7 @@ class TestUpdateLabel:
         vl, tl, entry = _basic_entry(stale_after=60)
         now = T0 + timedelta(seconds=30)
         writer = _make_writer(last=(23.5, T0))
-        await update_label({KEY: entry}, writer, "b", "t", "", now=now)
+        await update_label({KEY: entry}, writer, "b", "t", "plain", now=now)
         assert "text-grey-9" in vl._classes
         assert "text-grey-4" not in vl._classes
         assert "text-grey-4" in tl._classes
@@ -172,7 +172,7 @@ class TestUpdateLabel:
         vl, tl, entry = _basic_entry(stale_after=60)
         now = T0 + timedelta(seconds=90)
         writer = _make_writer(last=(23.5, T0))
-        await update_label({KEY: entry}, writer, "b", "t", "", now=now)
+        await update_label({KEY: entry}, writer, "b", "t", "plain", now=now)
         assert "text-grey-4" in vl._classes
         assert "text-grey-9" not in vl._classes
         assert "text-negative" in tl._classes
@@ -183,12 +183,12 @@ class TestUpdateLabel:
         vl, tl, entry = _basic_entry(stale_after=60)
         # Mark stale first
         writer = _make_writer(last=(23.5, T0))
-        await update_label({KEY: entry}, writer, "b", "t", "", now=T0 + timedelta(seconds=90))
+        await update_label({KEY: entry}, writer, "b", "t", "plain", now=T0 + timedelta(seconds=90))
         assert "text-grey-4" in vl._classes
         # Fresh update arrives
         t1 = T0 + timedelta(seconds=91)
         writer2 = _make_writer(last=(24.0, t1))
-        await update_label({KEY: entry}, writer2, "b", "t", "", now=t1 + timedelta(seconds=1))
+        await update_label({KEY: entry}, writer2, "b", "t", "plain", now=t1 + timedelta(seconds=1))
         assert "text-grey-9" in vl._classes
         assert "text-grey-4" not in vl._classes
         assert "text-negative" not in tl._classes
@@ -197,7 +197,7 @@ class TestUpdateLabel:
     async def test_staleness_skipped_without_now(self):
         vl, tl, entry = _basic_entry(stale_after=60)
         writer = _make_writer(last=(23.5, T0))
-        await update_label({KEY: entry}, writer, "b", "t", "")  # no now
+        await update_label({KEY: entry}, writer, "b", "t", "plain")  # no now
         assert "text-grey-4" not in vl._classes
         assert "text-grey-9" not in vl._classes
 
@@ -206,7 +206,7 @@ class TestUpdateLabel:
         vl, tl, entry = _basic_entry(stale_after=None)
         now = T0 + timedelta(hours=999)
         writer = _make_writer(last=(23.5, T0))
-        await update_label({KEY: entry}, writer, "b", "t", "", now=now)
+        await update_label({KEY: entry}, writer, "b", "t", "plain", now=now)
         assert "text-grey-4" not in vl._classes
 
     @pytest.mark.asyncio
@@ -215,7 +215,7 @@ class TestUpdateLabel:
         vl, tl, entry = _basic_entry(stale_after=60)
         now = T0 + timedelta(seconds=60)
         writer = _make_writer(last=(23.5, T0))
-        await update_label({KEY: entry}, writer, "b", "t", "", now=now)
+        await update_label({KEY: entry}, writer, "b", "t", "plain", now=now)
         assert "text-grey-9" in vl._classes
         assert "text-grey-4" not in vl._classes
 
@@ -223,8 +223,8 @@ class TestUpdateLabel:
     async def test_query_last_called_with_correct_args(self):
         vl, tl, entry = _basic_entry()
         writer = _make_writer(last=(1.0, T0))
-        await update_label({KEY: entry}, writer, "b", "t", "")
-        writer.query_last.assert_awaited_once_with("b", "t", "")
+        await update_label({KEY: entry}, writer, "b", "t", "plain")
+        writer.query_last.assert_awaited_once_with("b", "t", "plain")
 
 
 # ---------------------------------------------------------------------------
@@ -236,27 +236,27 @@ class TestUpdateMinmaxLabel:
     async def test_sets_current_value_and_time(self):
         vl, tl, agl, mnl, mxl, entry = _minmax_entry()
         writer = _make_writer(last=(42.0, T0))
-        await update_minmax_label({KEY: entry}, writer, "b", "t", "", now=T0)
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "plain", now=T0)
         assert vl.text == "42"
         assert tl.text == T0.strftime("%H:%M:%S")
 
     @pytest.mark.asyncio
     async def test_unknown_key_is_noop(self):
         writer = _make_writer()
-        await update_minmax_label({}, writer, "b", "t", "", now=T0)  # must not raise
+        await update_minmax_label({}, writer, "b", "t", "plain", now=T0)  # must not raise
 
     @pytest.mark.asyncio
     async def test_query_last_none_is_noop(self):
         vl, tl, agl, mnl, mxl, entry = _minmax_entry()
         writer = _make_writer(last=None)
-        await update_minmax_label({KEY: entry}, writer, "b", "t", "")
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "plain")
         assert vl.text == ""  # unchanged
 
     @pytest.mark.asyncio
     async def test_minmax_labels_updated(self):
         vl, tl, agl, mnl, mxl, entry = _minmax_entry()
         writer = _make_writer(last=(10.0, T0), minmax=(3.0, 7.0, 5.0))
-        await update_minmax_label({KEY: entry}, writer, "b", "t", "", now=T0)
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "plain", now=T0)
         assert mnl.text == "3"
         assert mxl.text == "7"
         assert agl.text == "5"
@@ -265,7 +265,7 @@ class TestUpdateMinmaxLabel:
     async def test_minmax_none_shows_dash(self):
         vl, tl, agl, mnl, mxl, entry = _minmax_entry()
         writer = _make_writer(last=(10.0, T0), minmax=(None, None, None))
-        await update_minmax_label({KEY: entry}, writer, "b", "t", "", now=T0)
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "plain", now=T0)
         assert agl.text == "—"
         assert mnl.text == "—"
         assert mxl.text == "—"
@@ -274,7 +274,7 @@ class TestUpdateMinmaxLabel:
     async def test_decimals_applied_to_display(self):
         vl, tl, agl, mnl, mxl, entry = _minmax_entry(decimals=1)
         writer = _make_writer(last=(3.14159, T0), minmax=(1.111, 9.999, 5.555))
-        await update_minmax_label({KEY: entry}, writer, "b", "t", "", now=T0)
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "plain", now=T0)
         assert vl.text == "3.1"
         assert mnl.text == "1.1"
         assert mxl.text == "10.0"
@@ -285,7 +285,7 @@ class TestUpdateMinmaxLabel:
         vl, tl, agl, mnl, mxl, entry = _minmax_entry(stale_after=60)
         now = T0 + timedelta(seconds=90)
         writer = _make_writer(last=(10.0, T0))
-        await update_minmax_label({KEY: entry}, writer, "b", "t", "", now=now)
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "plain", now=now)
         assert "text-grey-4" in vl._classes
         assert "text-negative" in tl._classes
 
@@ -294,7 +294,7 @@ class TestUpdateMinmaxLabel:
         vl, tl, agl, mnl, mxl, entry = _minmax_entry(stale_after=60)
         now = T0 + timedelta(seconds=10)
         writer = _make_writer(last=(10.0, T0))
-        await update_minmax_label({KEY: entry}, writer, "b", "t", "", now=now)
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "plain", now=now)
         assert "text-grey-9" in vl._classes
         assert "text-grey-4" not in vl._classes
 
@@ -302,9 +302,9 @@ class TestUpdateMinmaxLabel:
     async def test_both_queries_called(self):
         vl, tl, agl, mnl, mxl, entry = _minmax_entry()
         writer = _make_writer(last=(1.0, T0))
-        await update_minmax_label({KEY: entry}, writer, "b", "t", "")
-        writer.query_last.assert_awaited_once_with("b", "t", "")
-        writer.query_minmax.assert_awaited_once_with("b", "t", "")
+        await update_minmax_label({KEY: entry}, writer, "b", "t", "plain")
+        writer.query_last.assert_awaited_once_with("b", "t", "plain")
+        writer.query_minmax.assert_awaited_once_with("b", "t", "plain")
 
 
 # ---------------------------------------------------------------------------
@@ -316,27 +316,27 @@ class TestUpdateSparklineLabel:
     async def test_sets_value_and_time(self):
         vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
         writer = _make_writer(last=(99.0, T0))
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "")
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain")
         assert vl.text == "99"
         assert tl.text == T0.strftime("%H:%M:%S")
 
     @pytest.mark.asyncio
     async def test_unknown_key_is_noop(self):
         writer = _make_writer()
-        await update_sparkline_label({}, writer, "b", "t", "")  # must not raise
+        await update_sparkline_label({}, writer, "b", "t", "plain")  # must not raise
 
     @pytest.mark.asyncio
     async def test_query_last_none_is_noop(self):
         vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
         writer = _make_writer(last=None)
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "")
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain")
         assert vl.text == ""  # unchanged
 
     @pytest.mark.asyncio
     async def test_minmax_labels_updated(self):
         vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
         writer = _make_writer(last=(5.0, T0), minmax=(1.0, 9.0, 4.0))
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "", now=T0)
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain", now=T0)
         assert mnl.text == "1"
         assert mxl.text == "9"
         assert agl.text == "4"
@@ -345,7 +345,7 @@ class TestUpdateSparklineLabel:
     async def test_minmax_none_shows_dash(self):
         vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
         writer = _make_writer(last=(5.0, T0), minmax=(None, None, None))
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "")
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain")
         assert agl.text == "—"
         assert mnl.text == "—"
         assert mxl.text == "—"
@@ -357,7 +357,7 @@ class TestUpdateSparklineLabel:
         t2 = datetime(2026, 1, 1, 11, 0, 0)
         points = [(t1, 1.5), (t2, 2.5)]
         writer = _make_writer(last=(2.5, T0), sparkline=points)
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "")
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain")
         data = chart.options["series"][0]["data"]
         assert len(data) == 2
         assert data[0] == [int(t1.timestamp() * 1000), 1.5]
@@ -367,14 +367,14 @@ class TestUpdateSparklineLabel:
     async def test_chart_update_called(self):
         vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
         writer = _make_writer(last=(1.0, T0))
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "")
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain")
         assert chart._updated
 
     @pytest.mark.asyncio
     async def test_all_three_queries_called(self):
         vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
         writer = _make_writer(last=(1.0, T0))
-        slot_key = KEY[2]  # ""
+        slot_key = KEY[2]  # "plain"
         await update_sparkline_label({KEY: entry}, writer, "b", "t", slot_key)
         writer.query_last.assert_awaited_once_with("b", "t", slot_key)
         writer.query_minmax.assert_awaited_once_with("b", "t", slot_key)
@@ -385,7 +385,7 @@ class TestUpdateSparklineLabel:
         vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry(stale_after=60)
         now = T0 + timedelta(seconds=90)
         writer = _make_writer(last=(1.0, T0))
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "", now=now)
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain", now=now)
         assert "text-grey-4" in vl._classes
         assert "text-negative" in tl._classes
 
@@ -393,7 +393,7 @@ class TestUpdateSparklineLabel:
     async def test_decimals_applied(self):
         vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry(decimals=2)
         writer = _make_writer(last=(3.14159, T0))
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "")
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain")
         assert vl.text == "3.14"
 
 
@@ -480,33 +480,33 @@ class TestBuildDashboard:
         config = self._make_config(["basic"])
         with self._patch_ui():
             label_map, minmax_map, sparkline_map = build_dashboard(config)
-        assert ("b1", "t/test", "") in label_map
-        assert ("b1", "t/test", "") not in minmax_map
-        assert ("b1", "t/test", "") not in sparkline_map
+        assert ("b1", "t/test", "plain") in label_map
+        assert ("b1", "t/test", "plain") not in minmax_map
+        assert ("b1", "t/test", "plain") not in sparkline_map
 
     def test_minmax_card_creates_minmax_map_entry(self):
         config = self._make_config(["minmax"])
         with self._patch_ui():
             label_map, minmax_map, sparkline_map = build_dashboard(config)
-        assert ("b1", "t/test", "") not in label_map
-        assert ("b1", "t/test", "") in minmax_map
-        assert ("b1", "t/test", "") not in sparkline_map
+        assert ("b1", "t/test", "plain") not in label_map
+        assert ("b1", "t/test", "plain") in minmax_map
+        assert ("b1", "t/test", "plain") not in sparkline_map
 
     def test_sparkline_card_creates_sparkline_map_entry(self):
         config = self._make_config(["sparkline"])
         with self._patch_ui():
             label_map, minmax_map, sparkline_map = build_dashboard(config)
-        assert ("b1", "t/test", "") not in label_map
-        assert ("b1", "t/test", "") not in minmax_map
-        assert ("b1", "t/test", "") in sparkline_map
+        assert ("b1", "t/test", "plain") not in label_map
+        assert ("b1", "t/test", "plain") not in minmax_map
+        assert ("b1", "t/test", "plain") in sparkline_map
 
     def test_multiple_card_types_create_entries_in_both_maps(self):
         config = self._make_config(["basic", "sparkline"])
         with self._patch_ui():
             label_map, minmax_map, sparkline_map = build_dashboard(config)
-        assert ("b1", "t/test", "") in label_map
-        assert ("b1", "t/test", "") in sparkline_map
-        assert ("b1", "t/test", "") not in minmax_map
+        assert ("b1", "t/test", "plain") in label_map
+        assert ("b1", "t/test", "plain") in sparkline_map
+        assert ("b1", "t/test", "plain") not in minmax_map
 
     def test_returns_three_tuple(self):
         config = self._make_config(["basic"])

@@ -352,3 +352,26 @@ class TestCardFieldList:
         path = _write_config(_cfg_with_value(card=["sparkline"]))
         cfg = load_config(path)
         assert cfg.brokers[0].areas[0].topics[0].values[0].card == ["sparkline"]
+
+
+class TestLogLevel:
+    def test_default_is_info(self):
+        path = _write_config(BASE)
+        cfg = load_config(path)
+        assert cfg.log_level == "INFO"
+
+    def test_valid_levels(self):
+        for level in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+            path = _write_config({**BASE, "log_level": level})
+            cfg = load_config(path)
+            assert cfg.log_level == level
+
+    def test_case_insensitive(self):
+        path = _write_config({**BASE, "log_level": "debug"})
+        cfg = load_config(path)
+        assert cfg.log_level == "DEBUG"
+
+    def test_invalid_level_raises(self):
+        path = _write_config({**BASE, "log_level": "VERBOSE"})
+        with pytest.raises(ValueError, match="log_level"):
+            load_config(path)

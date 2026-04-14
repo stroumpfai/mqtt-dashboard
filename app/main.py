@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 
 from nicegui import app, ui
 from nicegui.client import Client
@@ -13,10 +13,13 @@ from influx import load_influxdb_config, open_writer, create_writer, close_write
 from mqtt_manager import start_all
 from ui.dashboard import build_dashboard, update_label, update_minmax_label, update_sparkline_label, slots_for_topic
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-logger = logging.getLogger(__name__)
-
 config = load_config(os.getenv("CONFIG_PATH", "/config/config.json"))
+
+logging.basicConfig(level=config.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("nicegui").setLevel(logging.WARNING)
+logging.getLogger("asyncio").setLevel(logging.WARNING)
+logging.getLogger("hpack").setLevel(logging.WARNING)
+logger = logging.getLogger(__name__)
 influxdb_cfg = load_influxdb_config(os.getenv("INFLUXDB_CONFIG_PATH", "/config/influxdb.json"))
 
 # Fan-out: each connected browser client appends its queue here
@@ -35,6 +38,25 @@ async def _startup() -> None:
         logger.error("InfluxDB unreachable at %s — shutting down", influxdb_cfg.url)
         app.shutdown()
 
+    # Record dashboard boot time in InfluxDB (visible in Grafana as boot events)
+    from influx import MEASUREMENT
+    from influxdb_client import Point
+    boot_time = datetime.now(timezone.utc)
+    boot_point = (
+        Point(MEASUREMENT)
+        .tag("broker_id", "_dashboard")
+        .tag("topic", "_boot")
+        .tag("json_key", "boot")
+        .field("value", 1.0)
+        .time(boot_time)
+    )
+    try:
+        api = _write_client._client.write_api()
+        await api.write(bucket=influxdb_cfg.bucket, org=influxdb_cfg.org, record=boot_point)
+        logger.info("Dashboard boot recorded at %s", boot_time.isoformat())
+    except Exception:
+        logger.exception("Failed to record boot time — check token/bucket/org in influxdb.json")
+
     await start_all(config.brokers, _write_client, subscribers)
 
 
@@ -44,21 +66,41 @@ app.on_startup(_startup)
 @ui.page("/")
 async def index(client: Client) -> None:
     label_map, minmax_label_map, sparkline_map = build_dashboard(config)
+
+    # Populate all cards immediately from InfluxDB on page load
+    now = datetime.now(timezone.utc)
+    async with open_writer(influxdb_cfg) as reader:
+        for broker_id, topic, slot_key in label_map:
+            await update_label(label_map, reader, broker_id, topic, slot_key, now)
+        for broker_id, topic, slot_key in minmax_label_map:
+            await update_minmax_label(minmax_label_map, reader, broker_id, topic, slot_key, now)
+        for broker_id, topic, slot_key in sparkline_map:
+            await update_sparkline_label(sparkline_map, reader, broker_id, topic, slot_key, now)
+
     q: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
     subscribers.append(q)
 
     async def _watch() -> None:
-        while True:
-            broker_id, topic = await q.get()
-            now = datetime.now()
-            # Open a short-lived query client per refresh cycle
-            async with open_writer(influxdb_cfg) as reader:
-                for slot_key in slots_for_topic(label_map, broker_id, topic):
-                    await update_label(label_map, reader, broker_id, topic, slot_key, now)
-                for slot_key in slots_for_topic(minmax_label_map, broker_id, topic):
-                    await update_minmax_label(minmax_label_map, reader, broker_id, topic, slot_key, now)
-                for slot_key in slots_for_topic(sparkline_map, broker_id, topic):
-                    await update_sparkline_label(sparkline_map, reader, broker_id, topic, slot_key, now)
+        try:
+            while True:
+                broker_id, topic = await q.get()
+                logger.debug("WATCH got (%s, %s) — label_slots=%s minmax_slots=%s sparkline_slots=%s",
+                             broker_id, topic,
+                             slots_for_topic(label_map, broker_id, topic),
+                             slots_for_topic(minmax_label_map, broker_id, topic),
+                             slots_for_topic(sparkline_map, broker_id, topic))
+                now = datetime.now(timezone.utc)
+                async with open_writer(influxdb_cfg) as reader:
+                    for slot_key in slots_for_topic(label_map, broker_id, topic):
+                        await update_label(label_map, reader, broker_id, topic, slot_key, now)
+                    for slot_key in slots_for_topic(minmax_label_map, broker_id, topic):
+                        await update_minmax_label(minmax_label_map, reader, broker_id, topic, slot_key, now)
+                    for slot_key in slots_for_topic(sparkline_map, broker_id, topic):
+                        await update_sparkline_label(sparkline_map, reader, broker_id, topic, slot_key, now)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("_watch() crashed")
 
     task = asyncio.create_task(_watch())
 

@@ -21,6 +21,7 @@ _influxdb_client_mock = MagicMock()
 sys.modules["influxdb_client"] = _influxdb_client_mock
 sys.modules["influxdb_client.client"] = MagicMock()
 sys.modules["influxdb_client.client.influxdb_client_async"] = MagicMock()
+sys.modules["influxdb_client.client.write_api"] = MagicMock()
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
 

@@ -16,9 +16,13 @@ _influxdb_client_mock = MagicMock()
 _influxdb_client_async_mock = MagicMock()
 _influx_client_async_cls = MagicMock()
 
+_write_api_mock = MagicMock()
+_write_api_mock.SYNCHRONOUS = MagicMock()
+
 sys.modules["influxdb_client"] = _influxdb_client_mock
 sys.modules["influxdb_client.client"] = MagicMock()
 sys.modules["influxdb_client.client.influxdb_client_async"] = _influxdb_client_async_mock
+sys.modules["influxdb_client.client.write_api"] = _write_api_mock
 
 _influxdb_client_async_mock.InfluxDBClientAsync = _influx_client_async_cls
 
@@ -62,10 +66,7 @@ def _make_client(query_results: list | None = None) -> MagicMock:
     """Build a minimal InfluxDBClientAsync mock."""
     client = MagicMock()
 
-    # write_api() is used as an async context manager
     write_api_mock = MagicMock()
-    write_api_mock.__aenter__ = AsyncMock(return_value=write_api_mock)
-    write_api_mock.__aexit__ = AsyncMock(return_value=False)
     write_api_mock.write = AsyncMock()
     client.write_api.return_value = write_api_mock
 
@@ -181,7 +182,8 @@ class TestInfluxWriterQueryLast:
         assert result[1] == ts
 
     def test_returns_none_when_no_records(self):
-        client = _make_client(query_results=[[]])
+        # Two query calls: the main query (empty) + the diagnostic broad query (also empty)
+        client = _make_client(query_results=[[], []])
         writer = InfluxWriter(client, _make_config())
 
         result = asyncio.run(writer.query_last("b1", "t/1", "val"))

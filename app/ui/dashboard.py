@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -7,6 +8,8 @@ from nicegui import ui
 
 from config import AppConfig, FontConfig
 from influx import InfluxWriter
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -82,11 +85,14 @@ async def update_label(
         return
     entry = label_map[key]
     result = await writer.query_last(broker_id, topic, slot_key)
+    logger.debug("update_label %s result=%s", key, result)
     if result is None:
         return
     value, received_at = result
-    entry.value_label.set_text(_format(value, entry.decimals))
-    entry.time_label.set_text(received_at.strftime("%H:%M:%S"))
+    text = _format(value, entry.decimals)
+    entry.value_label.set_text(text)
+    entry.time_label.set_text(received_at.astimezone().strftime("%H:%M:%S"))
+    logger.debug("update_label %s set_text=%r", key, text)
     _apply_staleness(entry.value_label, entry.time_label, received_at, entry.stale_after, now)
 
 
@@ -103,14 +109,16 @@ async def update_minmax_label(
         return
     entry = minmax_label_map[key]
     result = await writer.query_last(broker_id, topic, slot_key)
+    logger.debug("update_minmax_label %s result=%s", key, result)
     if result is None:
         return
     value, received_at = result
     entry.value_label.set_text(_format(value, entry.decimals))
-    entry.time_label.set_text(received_at.strftime("%H:%M:%S"))
+    entry.time_label.set_text(received_at.astimezone().strftime("%H:%M:%S"))
     _apply_staleness(entry.value_label, entry.time_label, received_at, entry.stale_after, now)
 
     min_val, max_val, ago_val = await writer.query_minmax(broker_id, topic, slot_key)
+    logger.debug("update_minmax_label %s minmax=(%s, %s, %s)", key, min_val, max_val, ago_val)
     entry.ago_label.set_text(_format(ago_val, entry.decimals) if ago_val is not None else "—")
     entry.min_label.set_text(_format(min_val, entry.decimals) if min_val is not None else "—")
     entry.max_label.set_text(_format(max_val, entry.decimals) if max_val is not None else "—")
@@ -133,7 +141,7 @@ async def update_sparkline_label(
         return
     value, received_at = result
     entry.value_label.set_text(_format(value, entry.decimals))
-    entry.time_label.set_text(received_at.strftime("%H:%M:%S"))
+    entry.time_label.set_text(received_at.astimezone().strftime("%H:%M:%S"))
     _apply_staleness(entry.value_label, entry.time_label, received_at, entry.stale_after, now)
 
     min_val, max_val, ago_val = await writer.query_minmax(broker_id, topic, slot_key)
@@ -196,7 +204,7 @@ def build_dashboard(config: AppConfig) -> tuple[LabelMap, MinMaxLabelMap, Sparkl
                                                 labels = _build_sparkline_card(label_text, unit, f)
                                                 sparkline_map[key] = SparklineEntry(*labels, stale_after, decimals)
                                 else:
-                                    key = (broker.id, topic_cfg.topic, "")
+                                    key = (broker.id, topic_cfg.topic, "plain")
                                     label_text = topic_cfg.label
                                     unit = topic_cfg.unit
                                     stale_after = topic_cfg.stale_after

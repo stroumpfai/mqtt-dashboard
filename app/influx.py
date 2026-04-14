@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+
+logger = logging.getLogger(__name__)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -11,6 +14,11 @@ from influxdb_client import Point
 from influxdb_client.client.influxdb_client_async import InfluxDBClientAsync
 
 MEASUREMENT = "mqtt_value"
+
+
+def _fq(s: str) -> str:
+    """Escape a string for safe embedding in a Flux double-quoted string literal."""
+    return s.replace("\\", "\\\\").replace('"', '\\"')
 
 
 @dataclass
@@ -56,8 +64,15 @@ class InfluxWriter:
             .field("value", float(value))
             .time(timestamp)
         )
-        async with self._client.write_api() as api:
+        try:
+            api = self._client.write_api()
             await api.write(bucket=self._config.bucket, org=self._config.org, record=point)
+            logger.debug("write_value OK: bucket=%s org=%s broker=%s topic=%s key=%s val=%s",
+                         self._config.bucket, self._config.org, broker_id, topic, json_key, value)
+        except Exception:
+            logger.exception("write_value FAILED: bucket=%s org=%s broker=%s topic=%s key=%s val=%s",
+                             self._config.bucket, self._config.org, broker_id, topic, json_key, value)
+            raise
 
     async def query_last(
         self,
@@ -65,27 +80,28 @@ class InfluxWriter:
         topic: str,
         json_key: str,
     ) -> tuple[float, datetime] | None:
-        flux = '''
-from(bucket: params.bucket)
+        flux = f'''
+from(bucket: "{_fq(self._config.bucket)}")
   |> range(start: -30d)
-  |> filter(fn: (r) => r._measurement == params.measurement and r.broker_id == params.broker_id and r.topic == params.topic and r.json_key == params.json_key)
+  |> filter(fn: (r) => r._measurement == "{_fq(MEASUREMENT)}" and r.broker_id == "{_fq(broker_id)}" and r.topic == "{_fq(topic)}" and r.json_key == "{_fq(json_key)}")
   |> last()
 '''
         api = self._client.query_api()
-        tables = await api.query(
-            flux,
-            org=self._config.org,
-            params={
-                "bucket": self._config.bucket,
-                "measurement": MEASUREMENT,
-                "broker_id": broker_id,
-                "topic": topic,
-                "json_key": json_key,
-            },
-        )
+        logger.debug("query_last flux=%s", flux.strip())
+        tables = await api.query(flux, org=self._config.org)
         for table in tables:
             for record in table.records:
-                return (float(record.get_value()), record.get_time())
+                result = (float(record.get_value()), record.get_time())
+                logger.debug("query_last -> %s", result)
+                return result
+        # Diagnostic: check if *any* data exists in the bucket
+        diag_flux = f'from(bucket: "{_fq(self._config.bucket)}") |> range(start: -1h) |> first()'
+        diag_tables = await api.query(diag_flux, org=self._config.org)
+        if diag_tables:
+            sample = diag_tables[0].records[0] if diag_tables[0].records else None
+            logger.debug("query_last -> None, but bucket has data. Sample record values: %s", sample.values if sample else "no records")
+        else:
+            logger.debug("query_last -> None, and bucket appears empty (0 tables for broad query)")
         return None
 
     async def query_minmax(
@@ -97,26 +113,20 @@ from(bucket: params.bucket)
         """Return (min_24h, max_24h, ago_24h). Any value is None if no data."""
         org = self._config.org
         api = self._client.query_api()
-        p = {
-            "bucket": self._config.bucket,
-            "measurement": MEASUREMENT,
-            "broker_id": broker_id,
-            "topic": topic,
-            "json_key": json_key,
-        }
-        filt = "r._measurement == params.measurement and r.broker_id == params.broker_id and r.topic == params.topic and r.json_key == params.json_key"
+        bucket = _fq(self._config.bucket)
+        filt = f'r._measurement == "{_fq(MEASUREMENT)}" and r.broker_id == "{_fq(broker_id)}" and r.topic == "{_fq(topic)}" and r.json_key == "{_fq(json_key)}"'
 
-        min_flux = f'from(bucket: params.bucket) |> range(start: -24h) |> filter(fn: (r) => {filt}) |> min()'
-        max_flux = f'from(bucket: params.bucket) |> range(start: -24h) |> filter(fn: (r) => {filt}) |> max()'
+        min_flux = f'from(bucket: "{bucket}") |> range(start: -24h) |> filter(fn: (r) => {filt}) |> min()'
+        max_flux = f'from(bucket: "{bucket}") |> range(start: -24h) |> filter(fn: (r) => {filt}) |> max()'
         # ±30 min window around exactly 24h back
-        ago_flux = f'from(bucket: params.bucket) |> range(start: -24h30m, stop: -23h30m) |> filter(fn: (r) => {filt}) |> last()'
+        ago_flux = f'from(bucket: "{bucket}") |> range(start: -24h30m, stop: -23h30m) |> filter(fn: (r) => {filt}) |> last()'
 
         min_val = max_val = ago_val = None
 
         min_tables, max_tables, ago_tables = await asyncio.gather(
-            api.query(min_flux, org=org, params=p),
-            api.query(max_flux, org=org, params=p),
-            api.query(ago_flux, org=org, params=p),
+            api.query(min_flux, org=org),
+            api.query(max_flux, org=org),
+            api.query(ago_flux, org=org),
         )
         for table in min_tables:
             for r in table.records:
@@ -136,23 +146,13 @@ from(bucket: params.bucket)
         topic: str,
         json_key: str,
     ) -> list[tuple[datetime, float]]:
-        flux = '''
-from(bucket: params.bucket)
+        flux = f'''
+from(bucket: "{_fq(self._config.bucket)}")
   |> range(start: -3d)
-  |> filter(fn: (r) => r._measurement == params.measurement and r.broker_id == params.broker_id and r.topic == params.topic and r.json_key == params.json_key)
+  |> filter(fn: (r) => r._measurement == "{_fq(MEASUREMENT)}" and r.broker_id == "{_fq(broker_id)}" and r.topic == "{_fq(topic)}" and r.json_key == "{_fq(json_key)}")
 '''
         api = self._client.query_api()
-        tables = await api.query(
-            flux,
-            org=self._config.org,
-            params={
-                "bucket": self._config.bucket,
-                "measurement": MEASUREMENT,
-                "broker_id": broker_id,
-                "topic": topic,
-                "json_key": json_key,
-            },
-        )
+        tables = await api.query(flux, org=self._config.org)
         result = []
         for table in tables:
             for record in table.records:

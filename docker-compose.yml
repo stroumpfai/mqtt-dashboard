@@ -7,7 +7,9 @@ services:
       DOCKER_INFLUXDB_INIT_PASSWORD: adminpassword
       DOCKER_INFLUXDB_INIT_ORG: mqtt
       DOCKER_INFLUXDB_INIT_BUCKET: mqtt
-      DOCKER_INFLUXDB_INIT_RETENTION: 2y
+      DOCKER_INFLUXDB_INIT_RETENTION: 730d
+    ports:
+      - "8086:8086"
     volumes:
       - influxdb-data:/var/lib/influxdb2
     healthcheck:

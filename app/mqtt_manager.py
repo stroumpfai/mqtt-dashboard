@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from datetime import datetime
+from datetime import datetime, timezone
 
 import aiomqtt
 
@@ -56,22 +56,30 @@ async def run_broker(
                 async for message in client.messages:
                     topic_str = str(message.topic)
                     payload = message.payload.decode(errors="replace") if isinstance(message.payload, (bytes, bytearray)) else str(message.payload)
+                    logger.debug("MSG  [%s] %s = %r", broker.id, topic_str, payload)
 
                     topic_cfg = topic_map.get(topic_str)
                     if topic_cfg is None:
+                        logger.debug("SKIP [%s] %s — not in topic_map", broker.id, topic_str)
                         continue
 
                     if topic_cfg.decoder == "plain":
                         value_str = decode(payload, "plain", "plain")
                         float_val = _to_float(value_str)
                         if float_val is not None:
-                            await writer.write_value(broker.id, topic_str, "plain", float_val, datetime.now())
+                            logger.debug("WRITE [%s] %s plain=%s", broker.id, topic_str, float_val)
+                            await writer.write_value(broker.id, topic_str, "plain", float_val, datetime.now(timezone.utc))
+                        else:
+                            logger.debug("SKIP [%s] %s — not numeric: %r", broker.id, topic_str, value_str)
                     elif topic_cfg.decoder == "json":
                         for val in topic_cfg.values:
                             value_str = decode(payload, "json", val.json_key)
                             float_val = _to_float(value_str)
                             if float_val is not None:
-                                await writer.write_value(broker.id, topic_str, val.json_key, float_val, datetime.now())
+                                logger.debug("WRITE [%s] %s %s=%s", broker.id, topic_str, val.json_key, float_val)
+                                await writer.write_value(broker.id, topic_str, val.json_key, float_val, datetime.now(timezone.utc))
+                            else:
+                                logger.debug("SKIP [%s] %s key=%r — not numeric: %r", broker.id, topic_str, val.json_key, value_str)
 
                     for q in list(subscribers):
                         q.put_nowait((broker.id, topic_str))

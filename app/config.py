@@ -58,6 +58,7 @@ _TITLE_MAX_LEN = 32
 
 _VALID_DECODERS = {"plain", "json"}
 _VALID_CARD_TYPES = {"basic", "minmax", "sparkline"}
+_VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 
 @dataclass
@@ -65,6 +66,7 @@ class AppConfig:
     brokers: list[BrokerConfig] = field(default_factory=list)
     fonts: FontConfig = field(default_factory=FontConfig)
     title: str = DEFAULT_TITLE
+    log_level: str = "INFO"
 
 
 # ---------------------------------------------------------------------------
@@ -218,4 +220,7 @@ def load_config(path: str) -> AppConfig:
     else:
         title = raw_title
 
-    return AppConfig(brokers=brokers, fonts=fonts, title=title)
+    raw_log_level = data.get("log_level", "INFO").upper()
+    _check_enum(raw_log_level, _VALID_LOG_LEVELS, "log_level", "root")
+
+    return AppConfig(brokers=brokers, fonts=fonts, title=title, log_level=raw_log_level)

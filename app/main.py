@@ -3,10 +3,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import sys
 from datetime import datetime
 
 from nicegui import app, ui
+from nicegui.client import Client
 
 from config import load_config
 from influx import load_influxdb_config, open_writer, create_writer, close_writer, InfluxWriter
@@ -32,8 +32,8 @@ async def _startup() -> None:
     app.on_shutdown(lambda: asyncio.create_task(close_writer(_write_client)))
 
     if not await _write_client.health_check():
-        logger.error("InfluxDB unreachable at %s — exiting", influxdb_cfg.url)
-        sys.exit(1)
+        logger.error("InfluxDB unreachable at %s — shutting down", influxdb_cfg.url)
+        app.shutdown()
 
     await start_all(config.brokers, _write_client, subscribers)
 
@@ -42,7 +42,7 @@ app.on_startup(_startup)
 
 
 @ui.page("/")
-async def index() -> None:
+async def index(client: Client) -> None:
     label_map, minmax_label_map, sparkline_map = build_dashboard(config)
     q: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
     subscribers.append(q)
@@ -62,14 +62,14 @@ async def index() -> None:
 
     task = asyncio.create_task(_watch())
 
-    async def _on_disconnect() -> None:
+    def _on_disconnect() -> None:
         task.cancel()
         try:
             subscribers.remove(q)
         except ValueError:
             pass
 
-    app.on_disconnect(_on_disconnect)
+    client.on_disconnect(_on_disconnect)
 
 
 ui.run(host="0.0.0.0", port=8080, title="MQTT Dashboard", reload=False)

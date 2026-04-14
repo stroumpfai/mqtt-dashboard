@@ -374,10 +374,11 @@ class TestUpdateSparklineLabel:
     async def test_all_three_queries_called(self):
         vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
         writer = _make_writer(last=(1.0, T0))
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "sl")
-        writer.query_last.assert_awaited_once_with("b", "t", "sl")
-        writer.query_minmax.assert_awaited_once_with("b", "t", "sl")
-        writer.query_sparkline.assert_awaited_once_with("b", "t", "sl")
+        slot_key = KEY[2]  # ""
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", slot_key)
+        writer.query_last.assert_awaited_once_with("b", "t", slot_key)
+        writer.query_minmax.assert_awaited_once_with("b", "t", slot_key)
+        writer.query_sparkline.assert_awaited_once_with("b", "t", slot_key)
 
     @pytest.mark.asyncio
     async def test_stale_sets_stale_classes(self):

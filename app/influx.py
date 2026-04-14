@@ -65,14 +65,24 @@ class InfluxWriter:
         topic: str,
         json_key: str,
     ) -> tuple[float, datetime] | None:
-        flux = f'''
-from(bucket: "{self._config.bucket}")
-  |> range(start: -1h)
-  |> filter(fn: (r) => r._measurement == "{MEASUREMENT}" and r.broker_id == "{broker_id}" and r.topic == "{topic}" and r.json_key == "{json_key}")
+        flux = '''
+from(bucket: params.bucket)
+  |> range(start: -30d)
+  |> filter(fn: (r) => r._measurement == params.measurement and r.broker_id == params.broker_id and r.topic == params.topic and r.json_key == params.json_key)
   |> last()
 '''
         api = self._client.query_api()
-        tables = await api.query(flux, org=self._config.org)
+        tables = await api.query(
+            flux,
+            org=self._config.org,
+            params={
+                "bucket": self._config.bucket,
+                "measurement": MEASUREMENT,
+                "broker_id": broker_id,
+                "topic": topic,
+                "json_key": json_key,
+            },
+        )
         for table in tables:
             for record in table.records:
                 return (float(record.get_value()), record.get_time())
@@ -85,25 +95,36 @@ from(bucket: "{self._config.bucket}")
         json_key: str,
     ) -> tuple[float | None, float | None, float | None]:
         """Return (min_24h, max_24h, ago_24h). Any value is None if no data."""
-        filt = f'r._measurement == "{MEASUREMENT}" and r.broker_id == "{broker_id}" and r.topic == "{topic}" and r.json_key == "{json_key}"'
-        bucket = self._config.bucket
         org = self._config.org
         api = self._client.query_api()
+        p = {
+            "bucket": self._config.bucket,
+            "measurement": MEASUREMENT,
+            "broker_id": broker_id,
+            "topic": topic,
+            "json_key": json_key,
+        }
+        filt = "r._measurement == params.measurement and r.broker_id == params.broker_id and r.topic == params.topic and r.json_key == params.json_key"
 
-        min_flux = f'from(bucket: "{bucket}") |> range(start: -24h) |> filter(fn: (r) => {filt}) |> min()'
-        max_flux = f'from(bucket: "{bucket}") |> range(start: -24h) |> filter(fn: (r) => {filt}) |> max()'
+        min_flux = f'from(bucket: params.bucket) |> range(start: -24h) |> filter(fn: (r) => {filt}) |> min()'
+        max_flux = f'from(bucket: params.bucket) |> range(start: -24h) |> filter(fn: (r) => {filt}) |> max()'
         # ±30 min window around exactly 24h back
-        ago_flux = f'from(bucket: "{bucket}") |> range(start: -24h30m, stop: -23h30m) |> filter(fn: (r) => {filt}) |> last()'
+        ago_flux = f'from(bucket: params.bucket) |> range(start: -24h30m, stop: -23h30m) |> filter(fn: (r) => {filt}) |> last()'
 
         min_val = max_val = ago_val = None
 
-        for table in await api.query(min_flux, org=org):
+        min_tables, max_tables, ago_tables = await asyncio.gather(
+            api.query(min_flux, org=org, params=p),
+            api.query(max_flux, org=org, params=p),
+            api.query(ago_flux, org=org, params=p),
+        )
+        for table in min_tables:
             for r in table.records:
                 min_val = float(r.get_value())
-        for table in await api.query(max_flux, org=org):
+        for table in max_tables:
             for r in table.records:
                 max_val = float(r.get_value())
-        for table in await api.query(ago_flux, org=org):
+        for table in ago_tables:
             for r in table.records:
                 ago_val = float(r.get_value())
 
@@ -115,13 +136,23 @@ from(bucket: "{self._config.bucket}")
         topic: str,
         json_key: str,
     ) -> list[tuple[datetime, float]]:
-        flux = f'''
-from(bucket: "{self._config.bucket}")
+        flux = '''
+from(bucket: params.bucket)
   |> range(start: -3d)
-  |> filter(fn: (r) => r._measurement == "{MEASUREMENT}" and r.broker_id == "{broker_id}" and r.topic == "{topic}" and r.json_key == "{json_key}")
+  |> filter(fn: (r) => r._measurement == params.measurement and r.broker_id == params.broker_id and r.topic == params.topic and r.json_key == params.json_key)
 '''
         api = self._client.query_api()
-        tables = await api.query(flux, org=self._config.org)
+        tables = await api.query(
+            flux,
+            org=self._config.org,
+            params={
+                "bucket": self._config.bucket,
+                "measurement": MEASUREMENT,
+                "broker_id": broker_id,
+                "topic": topic,
+                "json_key": json_key,
+            },
+        )
         result = []
         for table in tables:
             for record in table.records:

@@ -73,7 +73,7 @@ async def run_broker(
                             if float_val is not None:
                                 await writer.write_value(broker.id, topic_str, val.json_key, float_val, datetime.now())
 
-                    for q in subscribers:
+                    for q in list(subscribers):
                         q.put_nowait((broker.id, topic_str))
 
         except aiomqtt.MqttError as e:

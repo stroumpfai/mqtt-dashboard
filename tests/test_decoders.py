@@ -113,3 +113,40 @@ class TestDecodeWithDecimals:
 
     def test_error_value_unchanged(self):
         assert decode("not json", "json", "key", decimals=1) == "?"
+
+
+class TestJsonValueTypes:
+    def test_null_value_returns_none_string(self):
+        assert decode('{"val": null}', "json", "val") == "None"
+
+    def test_boolean_true_returns_true_string(self):
+        assert decode('{"on": true}', "json", "on") == "True"
+
+    def test_boolean_false_returns_false_string(self):
+        assert decode('{"on": false}', "json", "on") == "False"
+
+    def test_integer_value_returned_as_string(self):
+        assert decode('{"count": 42}', "json", "count") == "42"
+
+    def test_array_value_dot_key_returns_question_mark(self):
+        # split(".")  → ["data", "0"]; list doesn't support string keys
+        assert decode('{"data": [1, 2, 3]}', "json", "data.0") == "?"
+
+    def test_nested_value_returned_as_string(self):
+        payload = '{"a": {"b": {"c": 7}}}'
+        assert decode(payload, "json", "a.b.c") == "7"
+
+
+class TestFormatValueEdgeCases:
+    def test_scientific_notation_with_decimal(self):
+        # "1.23e-4" contains "." so float conversion is attempted
+        assert format_value("1.23e-4", 4) == "0.0001"
+
+    def test_negative_float_rounded(self):
+        assert format_value("-3.14159", 2) == "-3.14"
+
+    def test_high_precision_decimals(self):
+        assert format_value("3.14159265", 6) == "3.141593"
+
+    def test_zero_value_with_decimals(self):
+        assert format_value("0.0", 2) == "0.00"

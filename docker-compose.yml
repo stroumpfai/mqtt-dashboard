@@ -17,6 +17,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
 
   grafana:
     image: grafana/grafana-oss
@@ -27,6 +28,7 @@ services:
     depends_on:
       influxdb:
         condition: service_healthy
+    restart: unless-stopped
 
   mqtt-dashboard:
     build: .

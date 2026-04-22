@@ -7,47 +7,63 @@
       "host": "test.mosquitto.org",
       "port": 1883,
       "username": null,
-      "password": null,
+      "password": null
+    }
+  ],
+  "tabs": [
+    {
+      "name": "Sensors",
       "areas": [
         {
-          "name": "Sensors (plain text)",
+          "name": "Plain topics",
           "topics": [
-            { "topic": "test/temperature", "label": "Temperature", "unit": "°C", "stale_after": 60 },
-            { "topic": "test/humidity",    "label": "Humidity",    "unit": "%",  "stale_after": 60 }
+            { "broker_id": "mosquitto-test", "topic": "test/temperature", "label": "Temperature", "unit": "°C", "stale_after": 60, "card": "minmax" },
+            { "broker_id": "mosquitto-test", "topic": "test/temperature", "label": "Temperature", "unit": "°C", "stale_after": 60, "card": "sparkline" }
           ]
         },
         {
-          "name": "Sensors (JSON payload)",
+          "name": "JSON payload",
           "topics": [
             {
+              "broker_id": "mosquitto-test",
               "topic": "test/combined",
               "decoder": "json",
               "values": [
-                { "json_key": "temperature", "label": "Temperature", "unit": "°C", "stale_after": 60 },
+                { "json_key": "temperature", "label": "Temperature", "unit": "°C", "stale_after": 60, "decimals": 1 },
                 { "json_key": "humidity",    "label": "Humidity",    "unit": "%",  "stale_after": 60 },
                 { "json_key": "battery",     "label": "Battery",     "unit": "%"                     }
               ]
-            },
-            {
-              "topic": "test/tasmota",
-              "decoder": "json",
-              "values": [
-                { "json_key": "StatusSNS.DS18B20.Temperature", "label": "Temperature", "unit": "°C" }
-              ]
             }
           ]
-        },
+        }
+      ]
+    },
+    {
+      "name": "Status",
+      "areas": [
         {
-          "name": "Status",
+          "name": "Devices",
           "topics": [
-            { "topic": "test/status",  "label": "Device Status", "stale_after": 120 },
-            { "topic": "test/battery", "label": "Battery",       "unit": "%"        }
+            { "broker_id": "mosquitto-test", "topic": "test/status",  "label": "Device Status", "stale_after": 120 },
+            { "broker_id": "mosquitto-test", "topic": "test/battery", "label": "Battery",       "unit": "%" }
           ]
         }
       ]
     }
   ],
+  "no_display": [
+    { "broker_id": "mosquitto-test", "topic": "test/raw_humidity" },
+    {
+      "broker_id": "mosquitto-test",
+      "topic": "test/env",
+      "decoder": "json",
+      "values": [
+        { "json_key": "pressure", "decimals": 1 }
+      ]
+    }
+  ],
   "ui": {
+    "title": "MQTT Dashboard",
     "fonts": {
       "title":     24,
       "area":      16,

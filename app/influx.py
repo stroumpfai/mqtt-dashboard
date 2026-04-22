@@ -74,34 +74,83 @@ class InfluxWriter:
                              self._config.bucket, self._config.org, broker_id, topic, json_key, value)
             raise
 
+    async def write_string_value(
+        self,
+        broker_id: str,
+        topic: str,
+        json_key: str,
+        value: str,
+        timestamp: datetime,
+    ) -> None:
+        point = (
+            Point(MEASUREMENT)
+            .tag("broker_id", broker_id)
+            .tag("topic", topic)
+            .tag("json_key", json_key)
+            .field("string_value", value)
+            .time(timestamp)
+        )
+        try:
+            api = self._client.write_api()
+            await api.write(bucket=self._config.bucket, org=self._config.org, record=point)
+            logger.debug("write_string_value OK: broker=%s topic=%s key=%s val=%r",
+                         broker_id, topic, json_key, value)
+        except Exception:
+            logger.exception("write_string_value FAILED: broker=%s topic=%s key=%s val=%r",
+                             broker_id, topic, json_key, value)
+            raise
+
     async def query_last(
         self,
         broker_id: str,
         topic: str,
         json_key: str,
-    ) -> tuple[float, datetime] | None:
-        flux = f'''
-from(bucket: "{_fq(self._config.bucket)}")
-  |> range(start: -30d)
-  |> filter(fn: (r) => r._measurement == "{_fq(MEASUREMENT)}" and r.broker_id == "{_fq(broker_id)}" and r.topic == "{_fq(topic)}" and r.json_key == "{_fq(json_key)}")
-  |> last()
-'''
+    ) -> tuple[float | str, datetime] | None:
+        bucket = _fq(self._config.bucket)
+        filt = (
+            f'r._measurement == "{_fq(MEASUREMENT)}"'
+            f' and r.broker_id == "{_fq(broker_id)}"'
+            f' and r.topic == "{_fq(topic)}"'
+            f' and r.json_key == "{_fq(json_key)}"'
+        )
         api = self._client.query_api()
-        logger.debug("query_last flux=%s", flux.strip())
-        tables = await api.query(flux, org=self._config.org)
-        for table in tables:
+
+        float_flux = (
+            f'from(bucket: "{bucket}") |> range(start: -30d)'
+            f' |> filter(fn: (r) => {filt} and r._field == "value") |> last()'
+        )
+        str_flux = (
+            f'from(bucket: "{bucket}") |> range(start: -30d)'
+            f' |> filter(fn: (r) => {filt} and r._field == "string_value") |> last()'
+        )
+        logger.debug("query_last flux: float=%s str=%s", float_flux, str_flux)
+        float_tables, str_tables = await asyncio.gather(
+            api.query(float_flux, org=self._config.org),
+            api.query(str_flux, org=self._config.org),
+        )
+
+        float_result: tuple[float, datetime] | None = None
+        str_result: tuple[str, datetime] | None = None
+
+        for table in float_tables:
             for record in table.records:
-                result = (float(record.get_value()), record.get_time())
-                logger.debug("query_last -> %s", result)
-                return result
-        # Diagnostic: check if *any* data exists in the bucket
-        diag_flux = f'from(bucket: "{_fq(self._config.bucket)}") |> range(start: -1h) |> first()'
-        diag_tables = await api.query(diag_flux, org=self._config.org)
-        if diag_tables:
-            sample = diag_tables[0].records[0] if diag_tables[0].records else None
-            logger.debug("query_last -> None, but bucket has data. Sample record values: %s", sample.values if sample else "no records")
-        else:
-            logger.debug("query_last -> None, and bucket appears empty (0 tables for broad query)")
+                float_result = (float(record.get_value()), record.get_time())
+        for table in str_tables:
+            for record in table.records:
+                str_result = (str(record.get_value()), record.get_time())
+
+        if float_result and str_result:
+            result = float_result if float_result[1] >= str_result[1] else str_result
+            logger.debug("query_last -> both fields exist, returning newer: %s", result)
+            return result
+        if float_result:
+            logger.debug("query_last -> float %s", float_result)
+            return float_result
+        if str_result:
+            logger.debug("query_last -> string %s", str_result)
+            return str_result
+
+        logger.debug("query_last -> None for broker=%s topic=%s key=%s", broker_id, topic, json_key)
         return None
 
     async def query_minmax(
@@ -114,7 +163,13 @@ from(bucket: "{_fq(self._config.bucket)}")
         org = self._config.org
         api = self._client.query_api()
         bucket = _fq(self._config.bucket)
-        filt = f'r._measurement == "{_fq(MEASUREMENT)}" and r.broker_id == "{_fq(broker_id)}" and r.topic == "{_fq(topic)}" and r.json_key == "{_fq(json_key)}"'
+        filt = (
+            f'r._measurement == "{_fq(MEASUREMENT)}"'
+            f' and r.broker_id == "{_fq(broker_id)}"'
+            f' and r.topic == "{_fq(topic)}"'
+            f' and r.json_key == "{_fq(json_key)}"'
+            f' and r._field == "value"'
+        )
 
         min_flux = f'from(bucket: "{bucket}") |> range(start: -24h) |> filter(fn: (r) => {filt}) |> min()'
         max_flux = f'from(bucket: "{bucket}") |> range(start: -24h) |> filter(fn: (r) => {filt}) |> max()'
@@ -149,7 +204,7 @@ from(bucket: "{_fq(self._config.bucket)}")
         flux = f'''
 from(bucket: "{_fq(self._config.bucket)}")
   |> range(start: -3d)
-  |> filter(fn: (r) => r._measurement == "{_fq(MEASUREMENT)}" and r.broker_id == "{_fq(broker_id)}" and r.topic == "{_fq(topic)}" and r.json_key == "{_fq(json_key)}")
+  |> filter(fn: (r) => r._measurement == "{_fq(MEASUREMENT)}" and r.broker_id == "{_fq(broker_id)}" and r.topic == "{_fq(topic)}" and r.json_key == "{_fq(json_key)}" and r._field == "value")
 '''
         api = self._client.query_api()
         tables = await api.query(flux, org=self._config.org)

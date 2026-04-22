@@ -16,6 +16,7 @@ class ValueConfig:
 
 @dataclass
 class TopicConfig:
+    broker_id: str
     topic: str
     label: str = ""
     unit: str | None = None
@@ -27,9 +28,29 @@ class TopicConfig:
 
 
 @dataclass
+class NoDisplayValueConfig:
+    json_key: str
+    decimals: int | None = None
+
+
+@dataclass
+class NoDisplayTopicConfig:
+    broker_id: str
+    topic: str
+    decoder: str = "plain"
+    values: list[NoDisplayValueConfig] = field(default_factory=list)
+
+
+@dataclass
 class AreaConfig:
     name: str
     topics: list[TopicConfig] = field(default_factory=list)
+
+
+@dataclass
+class TabConfig:
+    name: str
+    areas: list[AreaConfig] = field(default_factory=list)
 
 
 @dataclass
@@ -40,7 +61,6 @@ class BrokerConfig:
     port: int = 1883
     username: str | None = None
     password: str | None = None
-    areas: list[AreaConfig] = field(default_factory=list)
 
 
 @dataclass
@@ -64,6 +84,8 @@ _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 @dataclass
 class AppConfig:
     brokers: list[BrokerConfig] = field(default_factory=list)
+    tabs: list[TabConfig] = field(default_factory=list)
+    no_display: list[NoDisplayTopicConfig] = field(default_factory=list)
     fonts: FontConfig = field(default_factory=FontConfig)
     title: str = DEFAULT_TITLE
     log_level: str = "INFO"
@@ -104,6 +126,100 @@ def _check_non_negative_int(value: object, field: str, ctx: str) -> int:
     return value
 
 
+def _parse_topics(raw_topics: list, ctx_prefix: str) -> list[TopicConfig]:
+    topics = []
+    for t in raw_topics:
+        t_ctx = f"{ctx_prefix} / topic {t.get('topic', '?')!r} (broker_id={t.get('broker_id', '?')!r})"
+        broker_id = _require_str(t.get("broker_id"), "broker_id", t_ctx)
+        topic_str = _require_str(t.get("topic"), "topic", t_ctx)
+        _check_enum(t.get("decoder", "plain"), _VALID_DECODERS, "decoder", t_ctx)
+        raw_card = t.get("card", "basic")
+        card_list = raw_card if isinstance(raw_card, list) else [raw_card]
+        if not card_list:
+            raise ValueError(f"'card' in {t_ctx} must be a non-empty list or string")
+        for c in card_list:
+            _check_enum(c, _VALID_CARD_TYPES, "card", t_ctx)
+        if t.get("stale_after") is not None:
+            _check_positive_int(t["stale_after"], "stale_after", t_ctx)
+        if t.get("decimals") is not None:
+            _check_non_negative_int(t["decimals"], "decimals", t_ctx)
+
+        values = []
+        for v in t.get("values", []):
+            v_ctx = f"{t_ctx} / value {v.get('json_key', '?')!r}"
+            _require_str(v.get("json_key"), "json_key", v_ctx)
+            _require_str(v.get("label"), "label", v_ctx)
+            raw_v_card = v.get("card", "basic")
+            v_card_list = raw_v_card if isinstance(raw_v_card, list) else [raw_v_card]
+            if not v_card_list:
+                raise ValueError(f"'card' in {v_ctx} must be a non-empty list or string")
+            for c in v_card_list:
+                _check_enum(c, _VALID_CARD_TYPES, "card", v_ctx)
+            if v.get("stale_after") is not None:
+                _check_positive_int(v["stale_after"], "stale_after", v_ctx)
+            if v.get("decimals") is not None:
+                _check_non_negative_int(v["decimals"], "decimals", v_ctx)
+            values.append(ValueConfig(
+                json_key=v["json_key"],
+                label=v["label"],
+                unit=v.get("unit"),
+                stale_after=v.get("stale_after"),
+                decimals=v.get("decimals"),
+                card=v_card_list,
+            ))
+
+        if t.get("decoder") == "json" and not values:
+            raise ValueError(
+                f"'decoder' is 'json' but 'values' is empty in {t_ctx}. "
+                f"Provide at least one entry in 'values', or use decoder 'plain'."
+            )
+
+        topics.append(TopicConfig(
+            broker_id=broker_id,
+            topic=topic_str,
+            label=t.get("label", ""),
+            unit=t.get("unit"),
+            stale_after=t.get("stale_after"),
+            decoder=t.get("decoder", "plain"),
+            values=values,
+            decimals=t.get("decimals"),
+            card=card_list,
+        ))
+    return topics
+
+
+def _parse_no_display_topics(raw: list, ctx: str) -> list[NoDisplayTopicConfig]:
+    topics = []
+    for t in raw:
+        t_ctx = f"{ctx} / topic {t.get('topic', '?')!r} (broker_id={t.get('broker_id', '?')!r})"
+        broker_id = _require_str(t.get("broker_id"), "broker_id", t_ctx)
+        topic_str = _require_str(t.get("topic"), "topic", t_ctx)
+        decoder = t.get("decoder", "plain")
+        _check_enum(decoder, _VALID_DECODERS, "decoder", t_ctx)
+
+        values = []
+        for v in t.get("values", []):
+            v_ctx = f"{t_ctx} / value {v.get('json_key', '?')!r}"
+            _require_str(v.get("json_key"), "json_key", v_ctx)
+            if v.get("decimals") is not None:
+                _check_non_negative_int(v["decimals"], "decimals", v_ctx)
+            values.append(NoDisplayValueConfig(json_key=v["json_key"], decimals=v.get("decimals")))
+
+        if decoder == "json" and not values:
+            raise ValueError(
+                f"'decoder' is 'json' but 'values' is empty in {t_ctx}. "
+                f"Provide at least one entry in 'values', or use decoder 'plain'."
+            )
+
+        topics.append(NoDisplayTopicConfig(
+            broker_id=broker_id,
+            topic=topic_str,
+            decoder=decoder,
+            values=values,
+        ))
+    return topics
+
+
 def load_config(path: str) -> AppConfig:
     with open(path) as f:
         data = json.load(f)
@@ -119,68 +235,6 @@ def load_config(path: str) -> AppConfig:
             raise ValueError(
                 f"'port' in {b_ctx} must be an integer between 1 and 65535, got {port!r}"
             )
-
-        areas = []
-        for a in b.get("areas", []):
-            a_ctx = f"{b_ctx} / area {a.get('name', '?')!r}"
-            topics = []
-            for t in a.get("topics", []):
-                t_ctx = f"{a_ctx} / topic {t.get('topic', '?')!r}"
-                _require_str(t.get("topic"), "topic", t_ctx)
-                _check_enum(t.get("decoder", "plain"), _VALID_DECODERS, "decoder", t_ctx)
-                raw_card = t.get("card", "basic")
-                card_list = raw_card if isinstance(raw_card, list) else [raw_card]
-                if not card_list:
-                    raise ValueError(f"'card' in {t_ctx} must be a non-empty list or string")
-                for c in card_list:
-                    _check_enum(c, _VALID_CARD_TYPES, "card", t_ctx)
-                if t.get("stale_after") is not None:
-                    _check_positive_int(t["stale_after"], "stale_after", t_ctx)
-                if t.get("decimals") is not None:
-                    _check_non_negative_int(t["decimals"], "decimals", t_ctx)
-
-                values = []
-                for v in t.get("values", []):
-                    v_ctx = f"{t_ctx} / value {v.get('json_key', '?')!r}"
-                    _require_str(v.get("json_key"), "json_key", v_ctx)
-                    _require_str(v.get("label"), "label", v_ctx)
-                    raw_v_card = v.get("card", "basic")
-                    v_card_list = raw_v_card if isinstance(raw_v_card, list) else [raw_v_card]
-                    if not v_card_list:
-                        raise ValueError(f"'card' in {v_ctx} must be a non-empty list or string")
-                    for c in v_card_list:
-                        _check_enum(c, _VALID_CARD_TYPES, "card", v_ctx)
-                    if v.get("stale_after") is not None:
-                        _check_positive_int(v["stale_after"], "stale_after", v_ctx)
-                    if v.get("decimals") is not None:
-                        _check_non_negative_int(v["decimals"], "decimals", v_ctx)
-                    values.append(ValueConfig(
-                        json_key=v["json_key"],
-                        label=v["label"],
-                        unit=v.get("unit"),
-                        stale_after=v.get("stale_after"),
-                        decimals=v.get("decimals"),
-                        card=v_card_list,
-                    ))
-
-                if t.get("decoder") == "json" and not values:
-                    raise ValueError(
-                        f"'decoder' is 'json' but 'values' is empty in {t_ctx}. "
-                        f"Provide at least one entry in 'values', or use decoder 'plain'."
-                    )
-
-                topics.append(TopicConfig(
-                    topic=t["topic"],
-                    label=t.get("label", ""),
-                    unit=t.get("unit"),
-                    stale_after=t.get("stale_after"),
-                    decoder=t.get("decoder", "plain"),
-                    values=values,
-                    decimals=t.get("decimals"),
-                    card=card_list,
-                ))
-            areas.append(AreaConfig(name=a["name"], topics=topics))
-
         brokers.append(BrokerConfig(
             id=b["id"],
             name=b["name"],
@@ -188,7 +242,6 @@ def load_config(path: str) -> AppConfig:
             port=port,
             username=b.get("username"),
             password=b.get("password"),
-            areas=areas,
         ))
 
     seen_ids: set[str] = set()
@@ -196,6 +249,56 @@ def load_config(path: str) -> AppConfig:
         if broker.id in seen_ids:
             raise ValueError(f"Duplicate broker id {broker.id!r}")
         seen_ids.add(broker.id)
+
+    tabs = []
+    for tab_raw in data.get("tabs", []):
+        t_name = _require_str(tab_raw.get("name"), "name", f"tab {tab_raw.get('name', '?')!r}")
+        tab_ctx = f"tab {t_name!r}"
+        areas = []
+        for a in tab_raw.get("areas", []):
+            a_ctx = f"{tab_ctx} / area {a.get('name', '?')!r}"
+            topics = _parse_topics(a.get("topics", []), a_ctx)
+            areas.append(AreaConfig(name=a["name"], topics=topics))
+        tabs.append(TabConfig(name=t_name, areas=areas))
+
+    known_broker_ids = {b.id for b in brokers}
+    for tab in tabs:
+        for area in tab.areas:
+            for topic in area.topics:
+                if topic.broker_id not in known_broker_ids:
+                    raise ValueError(
+                        f"Unknown broker_id {topic.broker_id!r} in tab {tab.name!r} / area {area.name!r} "
+                        f"/ topic {topic.topic!r}. Known ids: {sorted(known_broker_ids)}"
+                    )
+
+    no_display = _parse_no_display_topics(data.get("no_display", []), "no_display")
+
+    for nd in no_display:
+        if nd.broker_id not in known_broker_ids:
+            raise ValueError(
+                f"Unknown broker_id {nd.broker_id!r} in no_display topic {nd.topic!r}. "
+                f"Known ids: {sorted(known_broker_ids)}"
+            )
+
+    seen_nd: set[tuple[str, str]] = set()
+    for nd in no_display:
+        key = (nd.broker_id, nd.topic)
+        if key in seen_nd:
+            raise ValueError(
+                f"Duplicate (broker_id, topic) in no_display: {nd.broker_id!r} / {nd.topic!r}"
+            )
+        seen_nd.add(key)
+
+    tabs_keys: set[tuple[str, str]] = {
+        (topic.broker_id, topic.topic)
+        for tab in tabs for area in tab.areas for topic in area.topics
+    }
+    for nd in no_display:
+        key = (nd.broker_id, nd.topic)
+        if key in tabs_keys:
+            raise ValueError(
+                f"(broker_id, topic) {nd.broker_id!r} / {nd.topic!r} appears in both tabs and no_display"
+            )
 
     ui_cfg = data.get("ui", {})
     fonts_cfg = ui_cfg.get("fonts", {})
@@ -223,4 +326,4 @@ def load_config(path: str) -> AppConfig:
     raw_log_level = data.get("log_level", "INFO").upper()
     _check_enum(raw_log_level, _VALID_LOG_LEVELS, "log_level", "root")
 
-    return AppConfig(brokers=brokers, fonts=fonts, title=title, log_level=raw_log_level)
+    return AppConfig(brokers=brokers, tabs=tabs, no_display=no_display, fonts=fonts, title=title, log_level=raw_log_level)

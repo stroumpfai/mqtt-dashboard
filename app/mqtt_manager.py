@@ -7,33 +7,38 @@ from datetime import datetime, timezone
 
 import aiomqtt
 
-from config import BrokerConfig, TopicConfig
+from dataclasses import replace
+
+from config import BrokerConfig, TopicConfig, TabConfig, ValueConfig, NoDisplayTopicConfig
 from decoders import decode
 from influx import InfluxWriter
 
 logger = logging.getLogger(__name__)
 
 
-def _to_float(s: str) -> float | None:
+def _classify(s: str) -> tuple[float | None, bool]:
+    """Classify a string value for storage.
+
+    Returns (float_value, is_non_finite):
+      (v, False)   — finite numeric → write as float
+      (None, True) — non-finite (inf/nan) → skip entirely
+      (None, False)— non-numeric string → write as string
+    """
     try:
         v = float(s)
     except (ValueError, TypeError):
-        return None
-    if not math.isfinite(v):
-        return None
-    return v
+        return None, False
+    if math.isfinite(v):
+        return v, False
+    return None, True
 
 
 async def run_broker(
     broker: BrokerConfig,
+    topic_map: dict[str, TopicConfig],
     writer: InfluxWriter,
     subscribers: list[asyncio.Queue[tuple[str, str]]],
 ) -> None:
-    topic_map: dict[str, TopicConfig] = {
-        t.topic: t
-        for area in broker.areas
-        for t in area.topics
-    }
     topics = list(topic_map)
     if not topics:
         return
@@ -65,21 +70,27 @@ async def run_broker(
 
                     if topic_cfg.decoder == "plain":
                         value_str = decode(payload, "plain", "plain")
-                        float_val = _to_float(value_str)
+                        float_val, is_non_finite = _classify(value_str)
                         if float_val is not None:
                             logger.debug("WRITE [%s] %s plain=%s", broker.id, topic_str, float_val)
                             await writer.write_value(broker.id, topic_str, "plain", float_val, datetime.now(timezone.utc))
+                        elif not is_non_finite:
+                            logger.debug("WRITE_STR [%s] %s plain=%r", broker.id, topic_str, value_str)
+                            await writer.write_string_value(broker.id, topic_str, "plain", value_str, datetime.now(timezone.utc))
                         else:
-                            logger.debug("SKIP [%s] %s — not numeric: %r", broker.id, topic_str, value_str)
+                            logger.debug("SKIP [%s] %s — non-finite: %r", broker.id, topic_str, value_str)
                     elif topic_cfg.decoder == "json":
                         for val in topic_cfg.values:
                             value_str = decode(payload, "json", val.json_key)
-                            float_val = _to_float(value_str)
+                            float_val, is_non_finite = _classify(value_str)
                             if float_val is not None:
                                 logger.debug("WRITE [%s] %s %s=%s", broker.id, topic_str, val.json_key, float_val)
                                 await writer.write_value(broker.id, topic_str, val.json_key, float_val, datetime.now(timezone.utc))
+                            elif not is_non_finite and value_str and value_str != "?":
+                                logger.debug("WRITE_STR [%s] %s %s=%r", broker.id, topic_str, val.json_key, value_str)
+                                await writer.write_string_value(broker.id, topic_str, val.json_key, value_str, datetime.now(timezone.utc))
                             else:
-                                logger.debug("SKIP [%s] %s key=%r — not numeric: %r", broker.id, topic_str, val.json_key, value_str)
+                                logger.debug("SKIP [%s] %s key=%r — not storable: %r", broker.id, topic_str, val.json_key, value_str)
 
                     for q in list(subscribers):
                         q.put_nowait((broker.id, topic_str))
@@ -95,12 +106,61 @@ async def run_broker(
 _broker_tasks: list[asyncio.Task] = []
 
 
+async def stop_all() -> None:
+    """Cancel all broker tasks and clear the task list."""
+    for task in _broker_tasks:
+        task.cancel()
+    await asyncio.gather(*_broker_tasks, return_exceptions=True)
+    _broker_tasks.clear()
+
+
 async def start_all(
     brokers: list[BrokerConfig],
+    tabs: list[TabConfig],
     writer: InfluxWriter,
     subscribers: list[asyncio.Queue[tuple[str, str]]],
+    no_display: list[NoDisplayTopicConfig] | None = None,
 ) -> None:
+    # Group all topics across all tabs/areas by broker_id.
+    # Same (broker_id, topic) in multiple tabs: merge json values by key so all
+    # json_keys are extracted from each message (e.g. temperature + batteryCapacity
+    # from the same TTN uplink topic).
+    broker_topic_maps: dict[str, dict[str, TopicConfig]] = {b.id: {} for b in brokers}
+    for tab in tabs:
+        for area in tab.areas:
+            for topic in area.topics:
+                existing = broker_topic_maps[topic.broker_id].get(topic.topic)
+                if existing is None:
+                    broker_topic_maps[topic.broker_id][topic.topic] = topic
+                    continue
+                if existing.decoder != topic.decoder:
+                    logger.warning(
+                        "Topic %r for broker %r has conflicting decoder across tabs/areas "
+                        "— keeping first definition, ignoring tab %r",
+                        topic.topic, topic.broker_id, tab.name,
+                    )
+                    continue
+                if topic.decoder == "json":
+                    existing_keys = {v.json_key for v in existing.values}
+                    new_values = [v for v in topic.values if v.json_key not in existing_keys]
+                    if new_values:
+                        broker_topic_maps[topic.broker_id][topic.topic] = replace(
+                            existing, values=list(existing.values) + new_values
+                        )
+
+    for nd in (no_display or []):
+        nd_topic = TopicConfig(
+            broker_id=nd.broker_id,
+            topic=nd.topic,
+            decoder=nd.decoder,
+            values=[ValueConfig(json_key=v.json_key, label="", decimals=v.decimals) for v in nd.values],
+        )
+        broker_topic_maps[nd.broker_id][nd.topic] = nd_topic
+
     for broker in brokers:
-        task = asyncio.create_task(run_broker(broker, writer, subscribers), name=f"mqtt-{broker.id}")
+        task = asyncio.create_task(
+            run_broker(broker, broker_topic_maps[broker.id], writer, subscribers),
+            name=f"mqtt-{broker.id}"
+        )
         _broker_tasks.append(task)
         logger.info("Started MQTT task for broker '%s'", broker.name)

@@ -26,30 +26,29 @@ sys.modules["influxdb_client.client.write_api"] = MagicMock()
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
 
 from mqtt_manager import run_broker, start_all, _broker_tasks  # noqa: E402
-from config import BrokerConfig, AreaConfig, TopicConfig, ValueConfig  # noqa: E402
+from config import BrokerConfig, AreaConfig, TopicConfig, ValueConfig, TabConfig, NoDisplayTopicConfig, NoDisplayValueConfig  # noqa: E402
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _make_writer() -> AsyncMock:
     writer = AsyncMock()
     writer.write_value = AsyncMock()
+    writer.write_string_value = AsyncMock()
     return writer
 
 
-def _make_broker(*topic_strings: str) -> BrokerConfig:
-    return BrokerConfig(
-        id="b", name="Test", host="localhost",
-        areas=[AreaConfig(name="A", topics=[
-            TopicConfig(topic=t) for t in topic_strings
-        ])]
-    )
+def _make_broker_cfg(broker_id: str = "b", **kwargs) -> BrokerConfig:
+    return BrokerConfig(id=broker_id, name="Test", host="localhost", **kwargs)
 
 
-def _make_broker_with_topics(*topic_configs: TopicConfig, broker_id: str = "b") -> BrokerConfig:
-    return BrokerConfig(
-        id=broker_id, name="Test", host="localhost",
-        areas=[AreaConfig(name="A", topics=list(topic_configs))]
-    )
+def _make_topic_map(*topic_strings: str, broker_id: str = "b") -> dict[str, TopicConfig]:
+    return {t: TopicConfig(broker_id=broker_id, topic=t) for t in topic_strings}
+
+
+def _make_tabs(*topic_strings: str, broker_id: str = "b") -> list[TabConfig]:
+    """Build a minimal tabs list for use with start_all."""
+    topics = [TopicConfig(broker_id=broker_id, topic=t) for t in topic_strings]
+    return [TabConfig(name="Tab1", areas=[AreaConfig(name="A", topics=topics)])]
 
 
 def _mock_message(topic: str, payload: object) -> MagicMock:
@@ -80,8 +79,8 @@ class TestRunBroker:
     def test_empty_topics_returns_immediately(self):
         writer = _make_writer()
         subscribers: list[asyncio.Queue] = []
-        broker = BrokerConfig(id="b", name="B", host="localhost", areas=[])
-        asyncio.run(run_broker(broker, writer, subscribers))
+        broker = _make_broker_cfg()
+        asyncio.run(run_broker(broker, {}, writer, subscribers))
         writer.write_value.assert_not_called()
 
     def test_bytes_payload_decoded_and_write_value_called(self):
@@ -92,14 +91,14 @@ class TestRunBroker:
         async def _run():
             with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
                 with pytest.raises(asyncio.CancelledError):
-                    await run_broker(_make_broker("home/temp"), writer, subscribers)
+                    await run_broker(_make_broker_cfg(), _make_topic_map("home/temp"), writer, subscribers)
 
         with patch.object(_aiomqtt_mock, "Client", return_value=client):
             asyncio.run(_run())
 
         writer.write_value.assert_called_once_with("b", "home/temp", "plain", 22.5, ANY)
 
-    def test_invalid_utf8_bytes_non_numeric_no_write(self):
+    def test_invalid_utf8_bytes_replaced_and_written_as_string(self):
         writer = _make_writer()
         subscribers: list[asyncio.Queue] = []
         client = _client_mock([_mock_message("home/temp", b"\xff\xfe")])
@@ -107,12 +106,13 @@ class TestRunBroker:
         async def _run():
             with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
                 with pytest.raises(asyncio.CancelledError):
-                    await run_broker(_make_broker("home/temp"), writer, subscribers)
+                    await run_broker(_make_broker_cfg(), _make_topic_map("home/temp"), writer, subscribers)
 
         with patch.object(_aiomqtt_mock, "Client", return_value=client):
             asyncio.run(_run())
 
         writer.write_value.assert_not_called()
+        writer.write_string_value.assert_called_once()
 
     def test_non_bytes_numeric_payload_write_value_called(self):
         writer = _make_writer()
@@ -122,7 +122,7 @@ class TestRunBroker:
         async def _run():
             with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
                 with pytest.raises(asyncio.CancelledError):
-                    await run_broker(_make_broker("home/temp"), writer, subscribers)
+                    await run_broker(_make_broker_cfg(), _make_topic_map("home/temp"), writer, subscribers)
 
         with patch.object(_aiomqtt_mock, "Client", return_value=client):
             asyncio.run(_run())
@@ -141,7 +141,7 @@ class TestRunBroker:
 
         async def _run():
             with pytest.raises(asyncio.CancelledError):
-                await run_broker(_make_broker("home/temp"), writer, subscribers)
+                await run_broker(_make_broker_cfg(), _make_topic_map("home/temp"), writer, subscribers)
 
         with patch.object(_aiomqtt_mock, "Client", return_value=client), \
              patch("asyncio.sleep", side_effect=_mock_sleep):
@@ -149,28 +149,22 @@ class TestRunBroker:
 
         assert sleep_calls == [5]
 
-    def test_subscribes_to_all_topics_across_areas(self):
+    def test_subscribes_to_all_topics(self):
         writer = _make_writer()
         subscribers: list[asyncio.Queue] = []
-        broker = BrokerConfig(
-            id="b", name="B", host="localhost",
-            areas=[
-                AreaConfig(name="A", topics=[TopicConfig(topic="t/1"), TopicConfig(topic="t/2")]),
-                AreaConfig(name="B", topics=[TopicConfig(topic="t/3")]),
-            ]
-        )
+        topic_map = _make_topic_map("t/1", "t/2", "t/3")
         client = _client_mock([])
 
         async def _run():
             with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
                 with pytest.raises(asyncio.CancelledError):
-                    await run_broker(broker, writer, subscribers)
+                    await run_broker(_make_broker_cfg(), topic_map, writer, subscribers)
 
         with patch.object(_aiomqtt_mock, "Client", return_value=client):
             asyncio.run(_run())
 
         subscribed = [c.args[0] for c in client.subscribe.call_args_list]
-        assert subscribed == ["t/1", "t/2", "t/3"]
+        assert sorted(subscribed) == ["t/1", "t/2", "t/3"]
 
     def test_multiple_messages_write_value_called_for_each(self):
         writer = _make_writer()
@@ -183,7 +177,7 @@ class TestRunBroker:
         async def _run():
             with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
                 with pytest.raises(asyncio.CancelledError):
-                    await run_broker(_make_broker("t/1", "t/2"), writer, subscribers)
+                    await run_broker(_make_broker_cfg(), _make_topic_map("t/1", "t/2"), writer, subscribers)
 
         with patch.object(_aiomqtt_mock, "Client", return_value=client):
             asyncio.run(_run())
@@ -204,7 +198,7 @@ class TestRunBroker:
         async def _run():
             with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
                 with pytest.raises(asyncio.CancelledError):
-                    await run_broker(_make_broker("test/t"), writer, subscribers)
+                    await run_broker(_make_broker_cfg(), _make_topic_map("test/t"), writer, subscribers)
 
         with patch.object(_aiomqtt_mock, "Client", return_value=client):
             asyncio.run(_run())
@@ -216,6 +210,7 @@ class TestRunBroker:
         writer = _make_writer()
         subscribers: list[asyncio.Queue] = []
         topic_cfg = TopicConfig(
+            broker_id="b",
             topic="test/multi",
             decoder="json",
             values=[
@@ -223,14 +218,14 @@ class TestRunBroker:
                 ValueConfig(json_key="hum", label="Humidity"),
             ],
         )
-        broker = _make_broker_with_topics(topic_cfg)
+        broker = _make_broker_cfg()
         payload = b'{"temp": 21.0, "hum": 55.0}'
         client = _client_mock([_mock_message("test/multi", payload)])
 
         async def _run():
             with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
                 with pytest.raises(asyncio.CancelledError):
-                    await run_broker(broker, writer, subscribers)
+                    await run_broker(broker, {topic_cfg.topic: topic_cfg}, writer, subscribers)
 
         with patch.object(_aiomqtt_mock, "Client", return_value=client):
             asyncio.run(_run())
@@ -240,26 +235,30 @@ class TestRunBroker:
         assert ("b", "test/multi", "temp", 21.0) in calls
         assert ("b", "test/multi", "hum", 55.0) in calls
 
-    def test_non_numeric_payload_write_value_not_called(self):
-        """Non-numeric string payload → write_value must not be called."""
+    @pytest.mark.parametrize("bad_payload", [b"?", b"on", b"off", b"N/A"])
+    def test_non_numeric_payload_written_as_string(self, bad_payload):
+        """Non-numeric string payload → write_string_value called, write_value not called.
+
+        Note: b'?' is a valid plain-decoder payload stored as-is. Only the json decoder
+        treats '?' as an error sentinel that must not be stored.
+        """
         writer = _make_writer()
         subscribers: list[asyncio.Queue] = []
-        for bad_payload in [b"?", b"on", b"off", b"N/A"]:
-            writer.reset_mock()
-            client = _client_mock([_mock_message("test/t", bad_payload)])
+        client = _client_mock([_mock_message("test/t", bad_payload)])
 
-            async def _run():
-                with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
-                    with pytest.raises(asyncio.CancelledError):
-                        await run_broker(_make_broker("test/t"), writer, subscribers)
+        async def _run():
+            with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
+                with pytest.raises(asyncio.CancelledError):
+                    await run_broker(_make_broker_cfg(), _make_topic_map("test/t"), writer, subscribers)
 
-            with patch.object(_aiomqtt_mock, "Client", return_value=client):
-                asyncio.run(_run())
+        with patch.object(_aiomqtt_mock, "Client", return_value=client):
+            asyncio.run(_run())
 
-            writer.write_value.assert_not_called()
+        writer.write_value.assert_not_called()
+        writer.write_string_value.assert_called_once()
 
-    def test_inf_payload_write_value_not_called(self):
-        """Payload 'inf' → write_value must not be called."""
+    def test_inf_payload_neither_write_called(self):
+        """Payload 'inf'/'nan' → neither write_value nor write_string_value called."""
         writer = _make_writer()
         subscribers: list[asyncio.Queue] = []
         for bad_payload in [b"inf", b"-inf", b"nan"]:
@@ -269,12 +268,13 @@ class TestRunBroker:
             async def _run():
                 with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
                     with pytest.raises(asyncio.CancelledError):
-                        await run_broker(_make_broker("test/t"), writer, subscribers)
+                        await run_broker(_make_broker_cfg(), _make_topic_map("test/t"), writer, subscribers)
 
             with patch.object(_aiomqtt_mock, "Client", return_value=client):
                 asyncio.run(_run())
 
             writer.write_value.assert_not_called()
+            writer.write_string_value.assert_not_called()
 
     def test_subscribers_notified_after_message(self):
         """After a message, the queue in subscribers has one item (broker_id, topic_str)."""
@@ -286,7 +286,7 @@ class TestRunBroker:
         async def _run():
             with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
                 with pytest.raises(asyncio.CancelledError):
-                    await run_broker(_make_broker("test/t"), writer, subscribers)
+                    await run_broker(_make_broker_cfg(), _make_topic_map("test/t"), writer, subscribers)
 
         with patch.object(_aiomqtt_mock, "Client", return_value=client):
             asyncio.run(_run())
@@ -306,7 +306,7 @@ class TestRunBroker:
         async def _run():
             with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
                 with pytest.raises(asyncio.CancelledError):
-                    await run_broker(_make_broker("test/t"), writer, subscribers)
+                    await run_broker(_make_broker_cfg(), _make_topic_map("test/t"), writer, subscribers)
 
         with patch.object(_aiomqtt_mock, "Client", return_value=client):
             asyncio.run(_run())
@@ -325,15 +325,15 @@ class TestRunBroker:
         async def _run():
             with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
                 with pytest.raises(asyncio.CancelledError):
-                    await run_broker(_make_broker("test/t"), writer, subscribers)
+                    await run_broker(_make_broker_cfg(), _make_topic_map("test/t"), writer, subscribers)
 
         with patch.object(_aiomqtt_mock, "Client", return_value=client):
             asyncio.run(_run())
 
         writer.write_value.assert_called_once()
 
-    def test_subscribers_notified_even_for_non_numeric_payload(self):
-        """Subscribers are notified even when write_value is not called (non-numeric)."""
+    def test_subscribers_notified_for_string_payload(self):
+        """Subscribers are notified and write_string_value called for non-numeric payloads."""
         writer = _make_writer()
         queue: asyncio.Queue = asyncio.Queue()
         subscribers = [queue]
@@ -342,12 +342,13 @@ class TestRunBroker:
         async def _run():
             with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
                 with pytest.raises(asyncio.CancelledError):
-                    await run_broker(_make_broker("test/t"), writer, subscribers)
+                    await run_broker(_make_broker_cfg(), _make_topic_map("test/t"), writer, subscribers)
 
         with patch.object(_aiomqtt_mock, "Client", return_value=client):
             asyncio.run(_run())
 
         writer.write_value.assert_not_called()
+        writer.write_string_value.assert_called_once()
         assert queue.qsize() == 1
         assert queue.get_nowait() == ("b", "test/t")
 
@@ -357,20 +358,20 @@ class TestRunBroker:
 class TestStartAll:
     def test_creates_named_task_per_broker(self):
         brokers = [
-            BrokerConfig(id="b1", name="B1", host="localhost", areas=[]),
-            BrokerConfig(id="b2", name="B2", host="localhost", areas=[]),
+            BrokerConfig(id="b1", name="B1", host="localhost"),
+            BrokerConfig(id="b2", name="B2", host="localhost"),
         ]
+        tabs = []  # no topics, tasks return immediately
         writer = _make_writer()
         subscribers: list[asyncio.Queue] = []
 
         async def _run():
             initial = len(_broker_tasks)
-            await start_all(brokers, writer, subscribers)
+            await start_all(brokers, tabs, writer, subscribers)
             new_tasks = _broker_tasks[initial:]
             assert len(new_tasks) == 2
             assert new_tasks[0].get_name() == "mqtt-b1"
             assert new_tasks[1].get_name() == "mqtt-b2"
-            # Tasks for empty brokers complete immediately; wait for them
             await asyncio.gather(*new_tasks, return_exceptions=True)
 
         asyncio.run(_run())
@@ -381,7 +382,371 @@ class TestStartAll:
 
         async def _run():
             initial = len(_broker_tasks)
-            await start_all([], writer, subscribers)
+            await start_all([], [], writer, subscribers)
             assert len(_broker_tasks) == initial
 
         asyncio.run(_run())
+
+    def test_topics_grouped_by_broker_id(self):
+        """Topics from different broker_ids go to the correct run_broker calls."""
+        brokers = [
+            BrokerConfig(id="b1", name="B1", host="localhost"),
+            BrokerConfig(id="b2", name="B2", host="localhost"),
+        ]
+        tabs = [TabConfig(name="T", areas=[AreaConfig(name="A", topics=[
+            TopicConfig(broker_id="b1", topic="t/1"),
+            TopicConfig(broker_id="b2", topic="t/2"),
+        ])])]
+        writer = _make_writer()
+        subscribers: list[asyncio.Queue] = []
+        captured: dict[str, dict] = {}
+
+        async def fake_run_broker(broker, topic_map, writer, subscribers):
+            captured[broker.id] = topic_map
+
+        async def _run():
+            initial = len(_broker_tasks)
+            with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
+                await start_all(brokers, tabs, writer, subscribers)
+            await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
+
+        asyncio.run(_run())
+        assert set(captured["b1"].keys()) == {"t/1"}
+        assert set(captured["b2"].keys()) == {"t/2"}
+
+    def test_broker_with_no_topics_gets_empty_map(self):
+        """A broker with no matching topics in any tab gets an empty topic_map."""
+        brokers = [BrokerConfig(id="b1", name="B1", host="localhost")]
+        tabs = []  # no topics at all
+        writer = _make_writer()
+        subscribers: list[asyncio.Queue] = []
+        captured: dict[str, dict] = {}
+
+        async def fake_run_broker(broker, topic_map, writer, subscribers):
+            captured[broker.id] = topic_map
+
+        async def _run():
+            initial = len(_broker_tasks)
+            with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
+                await start_all(brokers, tabs, writer, subscribers)
+            await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
+
+        asyncio.run(_run())
+        assert captured["b1"] == {}
+
+    def test_same_json_topic_in_two_tabs_merges_values(self):
+        """Same topic in two tabs with json decoder → values are merged by json_key."""
+        brokers = [BrokerConfig(id="b1", name="B1", host="localhost")]
+        tab1_topic = TopicConfig(
+            broker_id="b1", topic="t/1", decoder="json",
+            values=[ValueConfig(json_key="temperature", label="Temp")],
+        )
+        tab2_topic = TopicConfig(
+            broker_id="b1", topic="t/1", decoder="json",
+            values=[ValueConfig(json_key="battery", label="Battery")],
+        )
+        tabs = [
+            TabConfig(name="T1", areas=[AreaConfig(name="A", topics=[tab1_topic])]),
+            TabConfig(name="T2", areas=[AreaConfig(name="A", topics=[tab2_topic])]),
+        ]
+        writer = _make_writer()
+        subscribers: list[asyncio.Queue] = []
+        captured: dict[str, dict] = {}
+
+        async def fake_run_broker(broker, topic_map, writer, subscribers):
+            captured[broker.id] = topic_map
+
+        async def _run():
+            initial = len(_broker_tasks)
+            with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
+                await start_all(brokers, tabs, writer, subscribers)
+            await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
+
+        asyncio.run(_run())
+        merged = captured["b1"]["t/1"]
+        json_keys = {v.json_key for v in merged.values}
+        assert json_keys == {"temperature", "battery"}
+
+    def test_same_json_topic_duplicate_json_key_not_duplicated(self):
+        """Same json_key appearing in two tabs is not added twice to the merged values."""
+        brokers = [BrokerConfig(id="b1", name="B1", host="localhost")]
+        val = ValueConfig(json_key="temperature", label="Temp")
+        tab1_topic = TopicConfig(broker_id="b1", topic="t/1", decoder="json", values=[val])
+        tab2_topic = TopicConfig(broker_id="b1", topic="t/1", decoder="json", values=[val])
+        tabs = [
+            TabConfig(name="T1", areas=[AreaConfig(name="A", topics=[tab1_topic])]),
+            TabConfig(name="T2", areas=[AreaConfig(name="A", topics=[tab2_topic])]),
+        ]
+        writer = _make_writer()
+        subscribers: list[asyncio.Queue] = []
+        captured: dict[str, dict] = {}
+
+        async def fake_run_broker(broker, topic_map, writer, subscribers):
+            captured[broker.id] = topic_map
+
+        async def _run():
+            initial = len(_broker_tasks)
+            with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
+                await start_all(brokers, tabs, writer, subscribers)
+            await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
+
+        asyncio.run(_run())
+        merged = captured["b1"]["t/1"]
+        assert len(merged.values) == 1
+
+    def test_conflicting_decoder_keeps_first_and_warns(self, caplog):
+        """Same topic with different decoders in two tabs: first definition kept, warning logged."""
+        import logging
+        brokers = [BrokerConfig(id="b1", name="B1", host="localhost")]
+        tab1_topic = TopicConfig(broker_id="b1", topic="t/1", decoder="plain")
+        tab2_topic = TopicConfig(broker_id="b1", topic="t/1", decoder="json",
+                                 values=[ValueConfig(json_key="k", label="K")])
+        tabs = [
+            TabConfig(name="T1", areas=[AreaConfig(name="A", topics=[tab1_topic])]),
+            TabConfig(name="T2", areas=[AreaConfig(name="A", topics=[tab2_topic])]),
+        ]
+        writer = _make_writer()
+        subscribers: list[asyncio.Queue] = []
+        captured: dict[str, dict] = {}
+
+        async def fake_run_broker(broker, topic_map, writer, subscribers):
+            captured[broker.id] = topic_map
+
+        async def _run():
+            initial = len(_broker_tasks)
+            with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
+                with caplog.at_level(logging.WARNING, logger="mqtt_manager"):
+                    await start_all(brokers, tabs, writer, subscribers)
+            await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
+
+        asyncio.run(_run())
+        assert captured["b1"]["t/1"].decoder == "plain"
+        assert any("conflicting decoder" in r.message for r in caplog.records)
+
+
+# ── Tests: run_broker extras ──────────────────────────────────────────────────
+
+class TestRunBrokerExtras:
+    def test_unknown_topic_not_written_not_notified(self):
+        """Message for a topic not in the broker config is silently skipped."""
+        writer = _make_writer()
+        queue: asyncio.Queue = asyncio.Queue()
+        subscribers = [queue]
+        # Broker is subscribed to "t/known"; message arrives on "t/other"
+        client = _client_mock([_mock_message("t/other", b"10.0")])
+
+        async def _run():
+            with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
+                with pytest.raises(asyncio.CancelledError):
+                    await run_broker(_make_broker_cfg(), _make_topic_map("t/known"), writer, subscribers)
+
+        with patch.object(_aiomqtt_mock, "Client", return_value=client):
+            asyncio.run(_run())
+
+        writer.write_value.assert_not_called()
+        assert queue.qsize() == 0
+
+    def test_write_failure_triggers_reconnect(self):
+        """If write_value raises, the broker loop catches the exception and reconnects."""
+        writer = _make_writer()
+        writer.write_value = AsyncMock(side_effect=RuntimeError("db offline"))
+        subscribers: list[asyncio.Queue] = []
+        sleep_calls: list[int] = []
+
+        async def _mock_sleep(n: int) -> None:
+            sleep_calls.append(n)
+            raise asyncio.CancelledError
+
+        client = _client_mock([_mock_message("t/1", b"10.0")])
+
+        async def _run():
+            with pytest.raises(asyncio.CancelledError):
+                await run_broker(_make_broker_cfg(), _make_topic_map("t/1"), writer, subscribers)
+
+        with patch.object(_aiomqtt_mock, "Client", return_value=client), \
+             patch("asyncio.sleep", side_effect=_mock_sleep):
+            asyncio.run(_run())
+
+        assert sleep_calls == [5]
+
+    def test_credentials_forwarded_to_client(self):
+        """Username and password on BrokerConfig are passed to aiomqtt.Client."""
+        writer = _make_writer()
+        subscribers: list[asyncio.Queue] = []
+        broker = BrokerConfig(
+            id="b", name="B", host="myhost", port=1884,
+            username="user1", password="secret",
+        )
+        client = _client_mock([])
+        client_cls = MagicMock(return_value=client)
+
+        async def _run():
+            with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
+                with pytest.raises(asyncio.CancelledError):
+                    await run_broker(broker, _make_topic_map("t/1"), writer, subscribers)
+
+        with patch.object(_aiomqtt_mock, "Client", client_cls):
+            asyncio.run(_run())
+
+        client_cls.assert_called_once()
+        kw = client_cls.call_args.kwargs
+        assert kw["hostname"] == "myhost"
+        assert kw["port"] == 1884
+        assert kw["username"] == "user1"
+        assert kw["password"] == "secret"
+
+    def test_json_missing_key_no_write_but_subscriber_notified(self):
+        """JSON value with a missing key: write skipped, but subscriber still notified."""
+        writer = _make_writer()
+        queue: asyncio.Queue = asyncio.Queue()
+        subscribers = [queue]
+        topic_cfg = TopicConfig(
+            broker_id="b",
+            topic="test/t",
+            decoder="json",
+            values=[ValueConfig(json_key="missing", label="X")],
+        )
+        broker = _make_broker_cfg()
+        client = _client_mock([_mock_message("test/t", b'{"other": 5.0}')])
+
+        async def _run():
+            with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
+                with pytest.raises(asyncio.CancelledError):
+                    await run_broker(broker, {topic_cfg.topic: topic_cfg}, writer, subscribers)
+
+        with patch.object(_aiomqtt_mock, "Client", return_value=client):
+            asyncio.run(_run())
+
+        writer.write_value.assert_not_called()
+        writer.write_string_value.assert_not_called()
+        assert queue.qsize() == 1
+        assert queue.get_nowait() == ("b", "test/t")
+
+    def test_json_string_value_written_as_string(self):
+        """JSON decoder extracts a non-numeric string → write_string_value called."""
+        writer = _make_writer()
+        subscribers: list[asyncio.Queue] = []
+        topic_cfg = TopicConfig(
+            broker_id="b",
+            topic="test/t",
+            decoder="json",
+            values=[ValueConfig(json_key="batteryCapacity", label="Battery")],
+        )
+        broker = _make_broker_cfg()
+        client = _client_mock([_mock_message("test/t", b'{"batteryCapacity": "80-100%"}')])
+
+        async def _run():
+            with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
+                with pytest.raises(asyncio.CancelledError):
+                    await run_broker(broker, {topic_cfg.topic: topic_cfg}, writer, subscribers)
+
+        with patch.object(_aiomqtt_mock, "Client", return_value=client):
+            asyncio.run(_run())
+
+        writer.write_value.assert_not_called()
+        writer.write_string_value.assert_called_once_with(
+            "b", "test/t", "batteryCapacity", "80-100%", ANY
+        )
+
+    def test_broker_without_credentials_no_username_in_kwargs(self):
+        """Broker with no username/password → neither key passed to aiomqtt.Client."""
+        writer = _make_writer()
+        subscribers: list[asyncio.Queue] = []
+        broker = _make_broker_cfg()  # no username/password
+        client = _client_mock([])
+        client_cls = MagicMock(return_value=client)
+
+        async def _run():
+            with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
+                with pytest.raises(asyncio.CancelledError):
+                    await run_broker(broker, _make_topic_map("t/1"), writer, subscribers)
+
+        with patch.object(_aiomqtt_mock, "Client", client_cls):
+            asyncio.run(_run())
+
+        kw = client_cls.call_args.kwargs
+        assert "username" not in kw
+        assert "password" not in kw
+
+
+# ── Tests: start_all with no_display ─────────────────────────────────────────
+
+class TestStartAllNoDisplay:
+    def test_no_display_plain_topic_added_to_broker_map(self):
+        """A plain no_display topic is included in the broker's topic_map."""
+        brokers = [BrokerConfig(id="b", name="B", host="localhost")]
+        nd = [NoDisplayTopicConfig(broker_id="b", topic="nd/1", decoder="plain")]
+        captured: dict[str, dict] = {}
+
+        async def fake_run_broker(broker, topic_map, writer, subscribers):
+            captured[broker.id] = topic_map
+
+        async def _run():
+            initial = len(_broker_tasks)
+            with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
+                await start_all(brokers, [], _make_writer(), [], no_display=nd)
+            await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
+
+        asyncio.run(_run())
+        assert "nd/1" in captured["b"]
+        assert captured["b"]["nd/1"].decoder == "plain"
+
+    def test_no_display_json_topic_values_added_to_broker_map(self):
+        """A json no_display topic has its values accessible in topic_map."""
+        brokers = [BrokerConfig(id="b", name="B", host="localhost")]
+        nd = [NoDisplayTopicConfig(
+            broker_id="b", topic="nd/2", decoder="json",
+            values=[NoDisplayValueConfig(json_key="temperature", decimals=1)],
+        )]
+        captured: dict[str, dict] = {}
+
+        async def fake_run_broker(broker, topic_map, writer, subscribers):
+            captured[broker.id] = topic_map
+
+        async def _run():
+            initial = len(_broker_tasks)
+            with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
+                await start_all(brokers, [], _make_writer(), [], no_display=nd)
+            await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
+
+        asyncio.run(_run())
+        assert "nd/2" in captured["b"]
+        topic_cfg = captured["b"]["nd/2"]
+        assert topic_cfg.decoder == "json"
+        assert any(v.json_key == "temperature" for v in topic_cfg.values)
+
+    def test_no_display_plain_topic_written_to_influx(self):
+        """A no_display topic converted to topic_map entry is written to InfluxDB by run_broker."""
+        writer = _make_writer()
+        topic_cfg = TopicConfig(broker_id="b", topic="nd/1", decoder="plain")
+        client = _client_mock([_mock_message("nd/1", b"42.0")])
+
+        async def _run():
+            with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
+                with pytest.raises(asyncio.CancelledError):
+                    await run_broker(_make_broker_cfg(), {"nd/1": topic_cfg}, writer, [])
+
+        with patch.object(_aiomqtt_mock, "Client", return_value=client):
+            asyncio.run(_run())
+
+        writer.write_value.assert_called_once()
+        args = writer.write_value.call_args.args
+        assert args[0] == "b"
+        assert args[1] == "nd/1"
+
+    def test_none_no_display_defaults_to_empty(self):
+        """start_all with no_display=None works without error."""
+        brokers = [BrokerConfig(id="b", name="B", host="localhost")]
+        captured: dict[str, dict] = {}
+
+        async def fake_run_broker(broker, topic_map, writer, subscribers):
+            captured[broker.id] = topic_map
+
+        async def _run():
+            initial = len(_broker_tasks)
+            with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
+                await start_all(brokers, [], _make_writer(), [], no_display=None)
+            await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
+
+        asyncio.run(_run())
+        assert captured["b"] == {}

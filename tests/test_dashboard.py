@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -29,6 +29,7 @@ from ui.dashboard import (  # noqa: E402
     update_sparkline_label,
     build_dashboard,
     slots_for_topic,
+    _build_sparkline_data,
 )
 
 T0 = datetime(2026, 1, 1, 12, 0, 0)
@@ -67,7 +68,7 @@ class MockChart:
     """Minimal stand-in for nicegui ui.echart."""
 
     def __init__(self):
-        self.options = {"series": [{"data": []}]}
+        self.options = {"series": [{"data": []}], "xAxis": {}}
         self._updated = False
 
     def update(self):
@@ -95,11 +96,8 @@ def _minmax_entry(stale_after=None, decimals=None):
 
 
 def _sparkline_entry(stale_after=None, decimals=None):
-    vl, tl, agl, mnl, mxl = MockLabel(), MockLabel(), MockLabel(), MockLabel(), MockLabel()
     chart = MockChart()
-    return vl, tl, agl, mnl, mxl, chart, SparklineEntry(
-        vl, tl, agl, mnl, mxl, chart, stale_after, decimals
-    )
+    return chart, SparklineEntry(chart, stale_after, decimals)
 
 
 # ---------------------------------------------------------------------------
@@ -226,6 +224,14 @@ class TestUpdateLabel:
         await update_label({KEY: entry}, writer, "b", "t", "plain")
         writer.query_last.assert_awaited_once_with("b", "t", "plain")
 
+    @pytest.mark.asyncio
+    async def test_string_value_displayed_as_is(self):
+        vl, tl, entry = _basic_entry()
+        writer = _make_writer(last=("80-100%", T0))
+        await update_label({KEY: entry}, writer, "b", "t", "plain")
+        assert vl.text == "80-100%"
+        assert tl.text == T0.strftime("%H:%M:%S")
+
 
 # ---------------------------------------------------------------------------
 # Tests: update_minmax_label
@@ -313,50 +319,17 @@ class TestUpdateMinmaxLabel:
 
 class TestUpdateSparklineLabel:
     @pytest.mark.asyncio
-    async def test_sets_value_and_time(self):
-        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
-        writer = _make_writer(last=(99.0, T0))
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain")
-        assert vl.text == "99"
-        assert tl.text == T0.strftime("%H:%M:%S")
-
-    @pytest.mark.asyncio
     async def test_unknown_key_is_noop(self):
         writer = _make_writer()
         await update_sparkline_label({}, writer, "b", "t", "plain")  # must not raise
 
     @pytest.mark.asyncio
-    async def test_query_last_none_is_noop(self):
-        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
-        writer = _make_writer(last=None)
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain")
-        assert vl.text == ""  # unchanged
-
-    @pytest.mark.asyncio
-    async def test_minmax_labels_updated(self):
-        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
-        writer = _make_writer(last=(5.0, T0), minmax=(1.0, 9.0, 4.0))
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain", now=T0)
-        assert mnl.text == "1"
-        assert mxl.text == "9"
-        assert agl.text == "4"
-
-    @pytest.mark.asyncio
-    async def test_minmax_none_shows_dash(self):
-        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
-        writer = _make_writer(last=(5.0, T0), minmax=(None, None, None))
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain")
-        assert agl.text == "—"
-        assert mnl.text == "—"
-        assert mxl.text == "—"
-
-    @pytest.mark.asyncio
     async def test_chart_data_populated(self):
-        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
+        chart, entry = _sparkline_entry()
         t1 = datetime(2026, 1, 1, 10, 0, 0)
         t2 = datetime(2026, 1, 1, 11, 0, 0)
         points = [(t1, 1.5), (t2, 2.5)]
-        writer = _make_writer(last=(2.5, T0), sparkline=points)
+        writer = _make_writer(sparkline=points)
         await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain")
         data = chart.options["series"][0]["data"]
         assert len(data) == 2
@@ -365,36 +338,20 @@ class TestUpdateSparklineLabel:
 
     @pytest.mark.asyncio
     async def test_chart_update_called(self):
-        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
-        writer = _make_writer(last=(1.0, T0))
+        chart, entry = _sparkline_entry()
+        writer = _make_writer()
         await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain")
         assert chart._updated
 
     @pytest.mark.asyncio
-    async def test_all_three_queries_called(self):
-        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry()
-        writer = _make_writer(last=(1.0, T0))
+    async def test_only_sparkline_query_called(self):
+        chart, entry = _sparkline_entry()
+        writer = _make_writer()
         slot_key = KEY[2]  # "plain"
         await update_sparkline_label({KEY: entry}, writer, "b", "t", slot_key)
-        writer.query_last.assert_awaited_once_with("b", "t", slot_key)
-        writer.query_minmax.assert_awaited_once_with("b", "t", slot_key)
         writer.query_sparkline.assert_awaited_once_with("b", "t", slot_key)
-
-    @pytest.mark.asyncio
-    async def test_stale_sets_stale_classes(self):
-        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry(stale_after=60)
-        now = T0 + timedelta(seconds=90)
-        writer = _make_writer(last=(1.0, T0))
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain", now=now)
-        assert "text-grey-4" in vl._classes
-        assert "text-negative" in tl._classes
-
-    @pytest.mark.asyncio
-    async def test_decimals_applied(self):
-        vl, tl, agl, mnl, mxl, chart, entry = _sparkline_entry(decimals=2)
-        writer = _make_writer(last=(3.14159, T0))
-        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain")
-        assert vl.text == "3.14"
+        writer.query_last.assert_not_awaited()
+        writer.query_minmax.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -406,10 +363,11 @@ class TestBuildDashboard:
 
     def _make_config(self, card_types, decoder="plain", use_values=False):
         """Create a minimal AppConfig with one broker, one area, one topic."""
-        from config import AppConfig, BrokerConfig, AreaConfig, TopicConfig, ValueConfig, FontConfig
+        from config import AppConfig, BrokerConfig, AreaConfig, TopicConfig, ValueConfig, FontConfig, TabConfig
 
         if use_values:
             topic = TopicConfig(
+                broker_id="b1",
                 topic="t/test",
                 decoder="json",
                 values=[ValueConfig(
@@ -421,14 +379,16 @@ class TestBuildDashboard:
             )
         else:
             topic = TopicConfig(
+                broker_id="b1",
                 topic="t/test",
                 label="Test",
                 decoder=decoder,
                 card=card_types,
             )
         area = AreaConfig(name="Area", topics=[topic])
-        broker = BrokerConfig(id="b1", name="Broker 1", host="localhost", areas=[area])
-        return AppConfig(brokers=[broker], fonts=FontConfig())
+        tab = TabConfig(name="Tab1", areas=[area])
+        broker = BrokerConfig(id="b1", name="Broker 1", host="localhost")
+        return AppConfig(brokers=[broker], tabs=[tab], fonts=FontConfig())
 
     def _patch_ui(self):
         """Return a context manager that patches nicegui ui calls used by build_dashboard."""
@@ -576,3 +536,96 @@ class TestFormat:
     def test_negative_value(self):
         from ui.dashboard import _format
         assert _format(-5.5, 1) == "-5.5"
+
+    def test_string_value_returned_as_is(self):
+        from ui.dashboard import _format
+        assert _format("80-100%", None) == "80-100%"
+
+    def test_string_value_ignores_decimals(self):
+        from ui.dashboard import _format
+        assert _format("on", 2) == "on"
+
+
+# ---------------------------------------------------------------------------
+# Tests: _build_sparkline_data
+# ---------------------------------------------------------------------------
+
+class TestBuildSparklineData:
+    def test_empty_points_returns_empty_list(self):
+        assert _build_sparkline_data([]) == []
+
+    def test_single_point_no_null_inserted(self):
+        t1 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+        data = _build_sparkline_data([(t1, 5.0)])
+        assert data == [[int(t1.timestamp() * 1000), 5.0]]
+
+    def test_gap_under_threshold_no_null(self):
+        t1 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+        t2 = datetime(2026, 1, 1, 10, 30, 0, tzinfo=timezone.utc)  # 30 min < 1 h
+        data = _build_sparkline_data([(t1, 1.0), (t2, 2.0)])
+        assert len(data) == 2
+
+    def test_gap_over_threshold_inserts_null(self):
+        t1 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+        t2 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)  # 2 h > 1 h
+        data = _build_sparkline_data([(t1, 1.0), (t2, 2.0)])
+        assert len(data) == 3
+        assert data[1][1] is None
+
+    def test_exact_threshold_no_null(self):
+        # Gap exactly = 3600 s = 1 h; threshold is >, not >=
+        t1 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+        t2 = datetime(2026, 1, 1, 11, 0, 0, tzinfo=timezone.utc)
+        data = _build_sparkline_data([(t1, 1.0), (t2, 2.0)])
+        assert len(data) == 2
+
+    def test_null_marker_placed_at_prev_ms_plus_one(self):
+        t1 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+        t2 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        data = _build_sparkline_data([(t1, 1.0), (t2, 2.0)])
+        t1_ms = int(t1.timestamp() * 1000)
+        assert data[1] == [t1_ms + 1, None]
+
+    def test_multiple_gaps(self):
+        t1 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+        t2 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        t3 = datetime(2026, 1, 1, 14, 30, 0, tzinfo=timezone.utc)
+        data = _build_sparkline_data([(t1, 1.0), (t2, 2.0), (t3, 3.0)])
+        # Two gaps > 1h → two null markers
+        null_count = sum(1 for entry in data if entry[1] is None)
+        assert null_count == 2
+        assert len(data) == 5
+
+
+# ---------------------------------------------------------------------------
+# Tests: update_sparkline_label extras
+# ---------------------------------------------------------------------------
+
+class TestUpdateSparklineLabelExtras:
+    @pytest.mark.asyncio
+    async def test_xaxis_min_and_max_are_set(self):
+        chart, entry = _sparkline_entry()
+        writer = _make_writer()
+        await update_sparkline_label({KEY: entry}, writer, "b", "t", "plain")
+        x_min = chart.options["xAxis"]["min"]
+        x_max = chart.options["xAxis"]["max"]
+        assert isinstance(x_min, int) and x_min > 0
+        assert isinstance(x_max, int) and x_max > x_min
+        # Span should be exactly 72 hours in milliseconds
+        assert x_max - x_min == 72 * 3600 * 1000
+
+
+# ---------------------------------------------------------------------------
+# Tests: _apply_staleness edge cases
+# ---------------------------------------------------------------------------
+
+class TestApplyStalenessEdgeCases:
+    @pytest.mark.asyncio
+    async def test_stale_after_zero_treated_as_falsy_no_classes_changed(self):
+        # stale_after=0 is falsy → _apply_staleness skips check entirely
+        vl, tl, entry = _basic_entry(stale_after=0)
+        now = T0 + timedelta(hours=999)
+        writer = _make_writer(last=(23.5, T0))
+        await update_label({KEY: entry}, writer, "b", "t", "plain", now=now)
+        assert "text-grey-4" not in vl._classes
+        assert "text-negative" not in tl._classes

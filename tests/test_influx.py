@@ -166,13 +166,59 @@ class TestInfluxWriterWriteValue:
         assert call_kwargs.kwargs["org"] == "myorg"
 
 
+# ── Tests: InfluxWriter.write_string_value ───────────────────────────────────
+
+class TestInfluxWriterWriteStringValue:
+    def _run(self, value: str = "80-100%"):
+        client = _make_client()
+        writer = InfluxWriter(client, _make_config())
+
+        point_mock = MagicMock()
+        point_mock.tag.return_value = point_mock
+        point_mock.field.return_value = point_mock
+        point_mock.time.return_value = point_mock
+        point_cls_mock = MagicMock(return_value=point_mock)
+
+        import influx as _influx_module
+        ts = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        with patch.object(_influx_module, "Point", point_cls_mock):
+            asyncio.run(writer.write_string_value("broker1", "home/battery", "plain", value, ts))
+        return client, point_cls_mock, point_mock
+
+    def test_writes_correct_measurement(self):
+        _, point_cls_mock, _ = self._run()
+        point_cls_mock.assert_called_once_with(MEASUREMENT)
+
+    def test_tags_set_correctly(self):
+        _, _, point_mock = self._run()
+        tag_calls = {call.args[0]: call.args[1] for call in point_mock.tag.call_args_list}
+        assert tag_calls["broker_id"] == "broker1"
+        assert tag_calls["topic"] == "home/battery"
+        assert tag_calls["json_key"] == "plain"
+
+    def test_value_written_as_string_field(self):
+        _, _, point_mock = self._run("80-100%")
+        field_calls = {call.args[0]: call.args[1] for call in point_mock.field.call_args_list}
+        assert "string_value" in field_calls
+        assert field_calls["string_value"] == "80-100%"
+        assert "value" not in field_calls
+
+    def test_write_failure_is_reraised(self):
+        client = _make_client()
+        client.write_api.return_value.write = AsyncMock(side_effect=RuntimeError("db down"))
+        writer = InfluxWriter(client, _make_config())
+        with pytest.raises(RuntimeError, match="db down"):
+            asyncio.run(writer.write_string_value("b", "t/1", "plain", "on", datetime(2024, 1, 1, tzinfo=timezone.utc)))
+
+
 # ── Tests: InfluxWriter.query_last ────────────────────────────────────────────
 
 class TestInfluxWriterQueryLast:
-    def test_returns_value_and_timestamp_when_record_exists(self):
+    def test_returns_float_value_and_timestamp_when_only_float_exists(self):
         ts = datetime(2024, 6, 1, tzinfo=timezone.utc)
         record = _make_record(42.0, ts)
-        client = _make_client(query_results=[_make_tables([record])])
+        # gather fires float query then string query; string returns empty
+        client = _make_client(query_results=[_make_tables([record]), []])
         writer = InfluxWriter(client, _make_config())
 
         result = asyncio.run(writer.query_last("b1", "t/1", "val"))
@@ -182,13 +228,56 @@ class TestInfluxWriterQueryLast:
         assert result[1] == ts
 
     def test_returns_none_when_no_records(self):
-        # Two query calls: the main query (empty) + the diagnostic broad query (also empty)
+        # gather fires float query then string query; both empty
         client = _make_client(query_results=[[], []])
         writer = InfluxWriter(client, _make_config())
 
         result = asyncio.run(writer.query_last("b1", "t/1", "val"))
 
         assert result is None
+
+    def test_returns_string_value_when_no_float_record(self):
+        ts = datetime(2024, 6, 1, tzinfo=timezone.utc)
+        str_record = MagicMock()
+        str_record.get_value.return_value = "80-100%"
+        str_record.get_time.return_value = ts
+        # gather: float=[], string=record
+        client = _make_client(query_results=[[], _make_tables([str_record])])
+        writer = InfluxWriter(client, _make_config())
+
+        result = asyncio.run(writer.query_last("b1", "t/1", "val"))
+
+        assert result is not None
+        assert result[0] == "80-100%"
+        assert result[1] == ts
+
+    def test_returns_newer_string_when_both_fields_exist(self):
+        ts_old = datetime(2024, 5, 1, tzinfo=timezone.utc)
+        ts_new = datetime(2024, 6, 1, tzinfo=timezone.utc)
+        float_record = _make_record(1.0, ts_old)
+        str_record = MagicMock()
+        str_record.get_value.return_value = "80-100%"
+        str_record.get_time.return_value = ts_new
+        client = _make_client(query_results=[_make_tables([float_record]), _make_tables([str_record])])
+        writer = InfluxWriter(client, _make_config())
+
+        result = asyncio.run(writer.query_last("b1", "t/1", "val"))
+
+        assert result == ("80-100%", ts_new)
+
+    def test_returns_newer_float_when_both_fields_exist(self):
+        ts_old = datetime(2024, 5, 1, tzinfo=timezone.utc)
+        ts_new = datetime(2024, 6, 1, tzinfo=timezone.utc)
+        float_record = _make_record(99.0, ts_new)
+        str_record = MagicMock()
+        str_record.get_value.return_value = "old-string"
+        str_record.get_time.return_value = ts_old
+        client = _make_client(query_results=[_make_tables([float_record]), _make_tables([str_record])])
+        writer = InfluxWriter(client, _make_config())
+
+        result = asyncio.run(writer.query_last("b1", "t/1", "val"))
+
+        assert result == (99.0, ts_new)
 
 
 # ── Tests: InfluxWriter.query_minmax ─────────────────────────────────────────
@@ -287,3 +376,82 @@ class TestOpenWriter:
 
         asyncio.run(_run())
         client.__aexit__.assert_awaited_once()
+
+
+# ── Tests: _fq escaping ───────────────────────────────────────────────────────
+
+class TestFqEscaping:
+    def test_escapes_double_quote(self):
+        from influx import _fq
+        assert _fq('te"st') == 'te\\"st'
+
+    def test_escapes_backslash(self):
+        from influx import _fq
+        assert _fq('te\\st') == 'te\\\\st'
+
+    def test_plain_string_unchanged(self):
+        from influx import _fq
+        assert _fq("home/temp") == "home/temp"
+
+    def test_escapes_both_in_order(self):
+        # backslash first, then quote — order matters to avoid double-escaping
+        from influx import _fq
+        assert _fq('\\"') == '\\\\\\"'
+
+
+# ── Tests: write_value exception propagation ──────────────────────────────────
+
+class TestWriteValueException:
+    def test_write_failure_is_reraised(self):
+        client = _make_client()
+        client.write_api.return_value.write = AsyncMock(side_effect=RuntimeError("db down"))
+        writer = InfluxWriter(client, _make_config())
+        with pytest.raises(RuntimeError, match="db down"):
+            asyncio.run(writer.write_value("b", "t/1", "plain", 1.0, datetime(2024, 1, 1, tzinfo=timezone.utc)))
+
+
+# ── Tests: create_writer / close_writer ──────────────────────────────────────
+
+class TestCreateCloseWriter:
+    def test_create_writer_enters_client(self):
+        from influx import create_writer, close_writer
+        client = _make_client()
+        _influx_client_async_cls.return_value = client
+
+        async def _run():
+            writer = await create_writer(_make_config())
+            assert isinstance(writer, InfluxWriter)
+            client.__aenter__.assert_awaited_once()
+
+        asyncio.run(_run())
+
+    def test_close_writer_exits_client(self):
+        from influx import create_writer, close_writer
+        client = _make_client()
+        _influx_client_async_cls.return_value = client
+
+        async def _run():
+            writer = await create_writer(_make_config())
+            await close_writer(writer)
+            client.__aexit__.assert_awaited_once()
+
+        asyncio.run(_run())
+
+
+# ── Tests: query_sparkline multi-table ───────────────────────────────────────
+
+class TestQuerySparklineMultiTable:
+    def test_collects_records_across_multiple_tables(self):
+        t1 = datetime(2024, 1, 1, 10, tzinfo=timezone.utc)
+        t2 = datetime(2024, 1, 1, 11, tzinfo=timezone.utc)
+        t3 = datetime(2024, 1, 1, 12, tzinfo=timezone.utc)
+        table1 = MagicMock()
+        table1.records = [_make_record(1.0, t1), _make_record(2.0, t2)]
+        table2 = MagicMock()
+        table2.records = [_make_record(3.0, t3)]
+        client = _make_client(query_results=[[table1, table2]])
+        writer = InfluxWriter(client, _make_config())
+
+        result = asyncio.run(writer.query_sparkline("b1", "t/1", "val"))
+
+        assert result == [(t1, 1.0), (t2, 2.0), (t3, 3.0)]

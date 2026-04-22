@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from nicegui import ui
 
-from config import AppConfig, FontConfig
+from config import AppConfig, FontConfig, TabConfig
 from influx import InfluxWriter
 
 logger = logging.getLogger(__name__)
@@ -33,11 +34,6 @@ class MinMaxEntry:
 
 @dataclass(slots=True)
 class SparklineEntry:
-    value_label: ui.label
-    time_label: ui.label
-    ago_label: ui.label
-    min_label: ui.label
-    max_label: ui.label
     chart: ui.echart
     stale_after: int | None
     decimals: int | None
@@ -48,7 +44,9 @@ MinMaxLabelMap = dict[tuple[str, str, str], MinMaxEntry]
 SparklineLabelMap = dict[tuple[str, str, str], SparklineEntry]
 
 
-def _format(value: float, decimals: int | None) -> str:
+def _format(value: float | str, decimals: int | None) -> str:
+    if isinstance(value, str):
+        return value
     if decimals is None:
         return str(int(value)) if value == int(value) else str(value)
     return f"{value:.{decimals}f}"
@@ -108,20 +106,37 @@ async def update_minmax_label(
     if key not in minmax_label_map:
         return
     entry = minmax_label_map[key]
-    result = await writer.query_last(broker_id, topic, slot_key)
-    logger.debug("update_minmax_label %s result=%s", key, result)
+    result, (min_val, max_val, ago_val) = await asyncio.gather(
+        writer.query_last(broker_id, topic, slot_key),
+        writer.query_minmax(broker_id, topic, slot_key),
+    )
+    logger.debug("update_minmax_label %s result=%s minmax=(%s, %s, %s)", key, result, min_val, max_val, ago_val)
     if result is None:
         return
     value, received_at = result
     entry.value_label.set_text(_format(value, entry.decimals))
     entry.time_label.set_text(received_at.astimezone().strftime("%H:%M:%S"))
     _apply_staleness(entry.value_label, entry.time_label, received_at, entry.stale_after, now)
-
-    min_val, max_val, ago_val = await writer.query_minmax(broker_id, topic, slot_key)
-    logger.debug("update_minmax_label %s minmax=(%s, %s, %s)", key, min_val, max_val, ago_val)
     entry.ago_label.set_text(_format(ago_val, entry.decimals) if ago_val is not None else "—")
     entry.min_label.set_text(_format(min_val, entry.decimals) if min_val is not None else "—")
     entry.max_label.set_text(_format(max_val, entry.decimals) if max_val is not None else "—")
+
+
+_SPARKLINE_GAP_MS = 3600 * 1000  # gaps wider than 1 h break the line
+
+
+def _build_sparkline_data(
+    points: list[tuple[datetime, float]],
+) -> list[list]:
+    data: list[list] = []
+    prev_ms: int | None = None
+    for ts, v in points:
+        ms = int(ts.timestamp() * 1000)
+        if prev_ms is not None and ms - prev_ms > _SPARKLINE_GAP_MS:
+            data.append([prev_ms + 1, None])
+        data.append([ms, v])
+        prev_ms = ms
+    return data
 
 
 async def update_sparkline_label(
@@ -136,23 +151,15 @@ async def update_sparkline_label(
     if key not in sparkline_map:
         return
     entry = sparkline_map[key]
-    result = await writer.query_last(broker_id, topic, slot_key)
-    if result is None:
-        return
-    value, received_at = result
-    entry.value_label.set_text(_format(value, entry.decimals))
-    entry.time_label.set_text(received_at.astimezone().strftime("%H:%M:%S"))
-    _apply_staleness(entry.value_label, entry.time_label, received_at, entry.stale_after, now)
-
-    min_val, max_val, ago_val = await writer.query_minmax(broker_id, topic, slot_key)
-    entry.ago_label.set_text(_format(ago_val, entry.decimals) if ago_val is not None else "—")
-    entry.min_label.set_text(_format(min_val, entry.decimals) if min_val is not None else "—")
-    entry.max_label.set_text(_format(max_val, entry.decimals) if max_val is not None else "—")
-
     points = await writer.query_sparkline(broker_id, topic, slot_key)
-    entry.chart.options["series"][0]["data"] = [
-        [int(ts.timestamp() * 1000), v] for ts, v in points
-    ]
+    entry.chart.options["series"][0]["data"] = _build_sparkline_data(points)
+
+    today_midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    x_min = today_midnight - timedelta(days=2)
+    x_max = today_midnight + timedelta(days=1)
+    entry.chart.options["xAxis"]["min"] = int(x_min.timestamp() * 1000)
+    entry.chart.options["xAxis"]["max"] = int(x_max.timestamp() * 1000)
+
     entry.chart.update()
 
 
@@ -177,18 +184,18 @@ def build_dashboard(config: AppConfig) -> tuple[LabelMap, MinMaxLabelMap, Sparkl
         ui.label(config.title).classes("text-weight-medium q-mb-md").style(f"font-size: {f.title}px")
 
         with ui.tabs().classes("w-full bg-white rounded shadow-1") as tabs:
-            broker_tabs = {b.id: ui.tab(b.name) for b in config.brokers}
+            tab_widgets = [ui.tab(tab.name) for tab in config.tabs]
 
-        with ui.tab_panels(tabs, value=broker_tabs[config.brokers[0].id] if config.brokers else None).classes("w-full bg-transparent q-mt-md"):
-            for broker in config.brokers:
-                with ui.tab_panel(broker_tabs[broker.id]).classes("q-pa-none"):
-                    for area in broker.areas:
+        with ui.tab_panels(tabs, value=tab_widgets[0] if tab_widgets else None).classes("w-full bg-transparent q-mt-md"):
+            for tab_cfg, tab_widget in zip(config.tabs, tab_widgets):
+                with ui.tab_panel(tab_widget).classes("q-pa-none"):
+                    for area in tab_cfg.areas:
                         ui.label(area.name).classes("text-weight-medium text-grey-8 q-mb-none q-mt-md").style(f"font-size: {f.area}px")
                         with ui.element("div").classes("flex flex-wrap gap-4 w-full"):
                             for topic_cfg in area.topics:
-                                if topic_cfg.decoder == "json" and topic_cfg.values:
+                                if topic_cfg.decoder == "json":
                                     for val in topic_cfg.values:
-                                        key = (broker.id, topic_cfg.topic, val.json_key)
+                                        key = (topic_cfg.broker_id, topic_cfg.topic, val.json_key)
                                         label_text = val.label
                                         unit = val.unit
                                         stale_after = val.stale_after
@@ -201,10 +208,10 @@ def build_dashboard(config: AppConfig) -> tuple[LabelMap, MinMaxLabelMap, Sparkl
                                                 labels = _build_minmax_card(label_text, unit, f)
                                                 minmax_label_map[key] = MinMaxEntry(*labels, stale_after, decimals)
                                             elif card_type == "sparkline":
-                                                labels = _build_sparkline_card(label_text, unit, f)
-                                                sparkline_map[key] = SparklineEntry(*labels, stale_after, decimals)
+                                                chart = _build_sparkline_card(label_text, unit, f)
+                                                sparkline_map[key] = SparklineEntry(chart, stale_after, decimals)
                                 else:
-                                    key = (broker.id, topic_cfg.topic, "plain")
+                                    key = (topic_cfg.broker_id, topic_cfg.topic, "plain")
                                     label_text = topic_cfg.label
                                     unit = topic_cfg.unit
                                     stale_after = topic_cfg.stale_after
@@ -217,8 +224,8 @@ def build_dashboard(config: AppConfig) -> tuple[LabelMap, MinMaxLabelMap, Sparkl
                                             labels = _build_minmax_card(label_text, unit, f)
                                             minmax_label_map[key] = MinMaxEntry(*labels, stale_after, decimals)
                                         elif card_type == "sparkline":
-                                            labels = _build_sparkline_card(label_text, unit, f)
-                                            sparkline_map[key] = SparklineEntry(*labels, stale_after, decimals)
+                                            chart = _build_sparkline_card(label_text, unit, f)
+                                            sparkline_map[key] = SparklineEntry(chart, stale_after, decimals)
 
     return label_map, minmax_label_map, sparkline_map
 
@@ -269,30 +276,48 @@ def _build_sparkline_card(
     label_text: str,
     unit: str | None,
     f: FontConfig,
-) -> tuple[ui.label, ui.label, ui.label, ui.label, ui.label, ui.echart]:
-    with ui.card().classes("bg-white").style("min-width: 280px; flex: 1 1 280px"):
+) -> ui.echart:
+    with ui.card().classes("bg-white").style("min-width: 320px; flex: 1 1 320px"):
         ui.label(label_text).classes("text-grey-6 q-mb-xs").style(f"font-size: {f.label}px")
-        with ui.row().classes("w-full items-center gap-0"):
-            with ui.column().classes("items-center flex-1"):
-                with ui.row().classes("items-baseline gap-1 justify-center"):
-                    value_label = ui.label("—").classes("text-weight-bold text-grey-9").style(f"font-size: {f.value}px")
-                    ui.label(unit or "").classes("text-weight-bold text-grey-5").style(f"font-size: {f.unit}px")
-                time_label = ui.label("no data").classes("text-grey-4 q-mt-xs").style(f"font-size: {f.timestamp}px")
-            ui.separator().props("vertical").classes("q-mx-sm")
-            with ui.column().classes("items-center justify-around gap-2 flex-1"):
-                with ui.column().classes("items-center gap-0"):
-                    ui.label("24h ago").classes("text-grey-5").style(f"font-size: {f.label}px")
-                    ago_label = ui.label("—").classes("text-grey-7 text-weight-medium").style(f"font-size: {f.timestamp}px")
-                with ui.column().classes("items-center gap-0"):
-                    ui.label("min").classes("text-grey-5").style(f"font-size: {f.label}px")
-                    min_label = ui.label("—").classes("text-grey-7 text-weight-medium").style(f"font-size: {f.timestamp}px")
-                with ui.column().classes("items-center gap-0"):
-                    ui.label("max").classes("text-grey-5").style(f"font-size: {f.label}px")
-                    max_label = ui.label("—").classes("text-grey-7 text-weight-medium").style(f"font-size: {f.timestamp}px")
         chart = ui.echart({
-            "xAxis": {"type": "time", "show": False},
-            "yAxis": {"type": "value", "show": False},
-            "series": [{"type": "line", "data": [], "smooth": True, "symbol": "none"}],
-            "grid": {"left": 4, "right": 4, "top": 4, "bottom": 4},
-        }).classes("w-full").style("height: 80px")
-    return value_label, time_label, ago_label, min_label, max_label, chart
+            "animation": False,
+            "xAxis": {
+                "type": "time",
+                "show": True,
+                "minInterval": 86400000,
+                "maxInterval": 86400000,
+                "axisLabel": {
+                    "formatter": "{dd}.{MM}",
+                    "fontSize": 9,
+                    "color": "#bbb",
+                },
+                "axisLine": {"show": False},
+                "axisTick": {"show": False},
+                "splitLine": {"show": True, "lineStyle": {"color": "#eee"}},
+            },
+            "yAxis": {
+                "type": "value",
+                "show": True,
+                "min": -10,
+                "max": 30,
+                "axisLabel": {"show": True, "fontSize": 9, "color": "#bbb"},
+                "splitLine": {"show": True, "lineStyle": {"color": "#eee"}},
+            },
+            "series": [{
+                "type": "line",
+                "data": [],
+                "smooth": True,
+                "symbol": "none",
+                "connectNulls": False,
+                "areaStyle": {"opacity": 0.3},
+                "markLine": {
+                    "silent": True,
+                    "symbol": "none",
+                    "data": [{"yAxis": 0}],
+                    "lineStyle": {"color": "#aaa", "type": "solid", "width": 1},
+                    "label": {"show": False},
+                },
+            }],
+            "grid": {"left": 36, "right": 8, "top": 4, "bottom": 18},
+        }).classes("w-full").style("height: 120px")
+    return chart

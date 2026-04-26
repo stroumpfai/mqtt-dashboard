@@ -20,6 +20,7 @@ logging.getLogger("nicegui").setLevel(logging.WARNING)
 logging.getLogger("asyncio").setLevel(logging.WARNING)
 logging.getLogger("hpack").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
+logger.info("MQTT Dashboard version=%s build=%s", os.getenv("VERSION", "dev"), os.getenv("BUILD_TIME", "unknown"))
 influxdb_cfg = load_influxdb_config(os.getenv("INFLUXDB_CONFIG_PATH", "/config/influxdb.json"))
 
 # Fan-out: each connected browser client appends its queue here

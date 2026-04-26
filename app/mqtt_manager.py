@@ -41,66 +41,100 @@ async def run_broker(
 ) -> None:
     topics = list(topic_map)
     if not topics:
+        logger.warning("Broker '%s' has no subscribed topics — task will not run", broker.name)
         return
 
     reconnect_interval = 5
 
     while True:
+        kwargs: dict = dict(hostname=broker.host, port=broker.port)
+        if broker.username:
+            kwargs["username"] = broker.username
+        if broker.password:
+            kwargs["password"] = broker.password
+
+        logger.info("Broker '%s': connecting to %s:%d …", broker.name, broker.host, broker.port)
+        client = aiomqtt.Client(**kwargs)
         try:
-            kwargs: dict = dict(hostname=broker.host, port=broker.port)
-            if broker.username:
-                kwargs["username"] = broker.username
-            if broker.password:
-                kwargs["password"] = broker.password
+            # asyncio.timeout covers the TCP connect + MQTT handshake;
+            # aiomqtt's own `timeout` param only applies after TCP is up.
+            async with asyncio.timeout(30):
+                await client.__aenter__()
+        except TimeoutError:
+            logger.warning(
+                "Broker '%s' connection timed out after 30s — reconnecting in %ds",
+                broker.name, reconnect_interval,
+            )
+            await asyncio.sleep(reconnect_interval)
+            continue
+        except aiomqtt.MqttError as e:
+            logger.warning(
+                "Broker '%s' connection error: %s — reconnecting in %ds",
+                broker.name, e, reconnect_interval,
+            )
+            await asyncio.sleep(reconnect_interval)
+            continue
+        except Exception:
+            logger.exception(
+                "Unexpected error connecting to broker '%s' — reconnecting in %ds",
+                broker.name, reconnect_interval,
+            )
+            await asyncio.sleep(reconnect_interval)
+            continue
 
-            async with aiomqtt.Client(**kwargs) as client:
-                logger.info("Connected to broker '%s' (%s:%d)", broker.name, broker.host, broker.port)
-                for topic in topics:
-                    await client.subscribe(topic)
+        logger.info("Connected to broker '%s' (%s:%d)", broker.name, broker.host, broker.port)
+        try:
+            for topic in topics:
+                await client.subscribe(topic)
 
-                async for message in client.messages:
-                    topic_str = str(message.topic)
-                    payload = message.payload.decode(errors="replace") if isinstance(message.payload, (bytes, bytearray)) else str(message.payload)
-                    logger.debug("MSG  [%s] %s = %r", broker.id, topic_str, payload)
+            async for message in client.messages:
+                topic_str = str(message.topic)
+                payload = message.payload.decode(errors="replace") if isinstance(message.payload, (bytes, bytearray)) else str(message.payload)
+                logger.debug("MSG  [%s] %s = %r", broker.id, topic_str, payload)
 
-                    topic_cfg = topic_map.get(topic_str)
-                    if topic_cfg is None:
-                        logger.debug("SKIP [%s] %s — not in topic_map", broker.id, topic_str)
-                        continue
+                topic_cfg = topic_map.get(topic_str)
+                if topic_cfg is None:
+                    logger.debug("SKIP [%s] %s — not in topic_map", broker.id, topic_str)
+                    continue
 
-                    if topic_cfg.decoder == "plain":
-                        value_str = decode(payload, "plain", "plain")
+                if topic_cfg.decoder == "plain":
+                    value_str = decode(payload, "plain", "plain")
+                    float_val, is_non_finite = _classify(value_str)
+                    if float_val is not None:
+                        logger.debug("WRITE [%s] %s plain=%s", broker.id, topic_str, float_val)
+                        await writer.write_value(broker.id, topic_str, "plain", float_val, datetime.now(timezone.utc))
+                    elif not is_non_finite:
+                        logger.debug("WRITE_STR [%s] %s plain=%r", broker.id, topic_str, value_str)
+                        await writer.write_string_value(broker.id, topic_str, "plain", value_str, datetime.now(timezone.utc))
+                    else:
+                        logger.debug("SKIP [%s] %s — non-finite: %r", broker.id, topic_str, value_str)
+                elif topic_cfg.decoder == "json":
+                    for val in topic_cfg.values:
+                        value_str = decode(payload, "json", val.json_key)
                         float_val, is_non_finite = _classify(value_str)
                         if float_val is not None:
-                            logger.debug("WRITE [%s] %s plain=%s", broker.id, topic_str, float_val)
-                            await writer.write_value(broker.id, topic_str, "plain", float_val, datetime.now(timezone.utc))
-                        elif not is_non_finite:
-                            logger.debug("WRITE_STR [%s] %s plain=%r", broker.id, topic_str, value_str)
-                            await writer.write_string_value(broker.id, topic_str, "plain", value_str, datetime.now(timezone.utc))
+                            logger.debug("WRITE [%s] %s %s=%s", broker.id, topic_str, val.json_key, float_val)
+                            await writer.write_value(broker.id, topic_str, val.json_key, float_val, datetime.now(timezone.utc))
+                        elif not is_non_finite and value_str and value_str != "?":
+                            logger.debug("WRITE_STR [%s] %s %s=%r", broker.id, topic_str, val.json_key, value_str)
+                            await writer.write_string_value(broker.id, topic_str, val.json_key, value_str, datetime.now(timezone.utc))
                         else:
-                            logger.debug("SKIP [%s] %s — non-finite: %r", broker.id, topic_str, value_str)
-                    elif topic_cfg.decoder == "json":
-                        for val in topic_cfg.values:
-                            value_str = decode(payload, "json", val.json_key)
-                            float_val, is_non_finite = _classify(value_str)
-                            if float_val is not None:
-                                logger.debug("WRITE [%s] %s %s=%s", broker.id, topic_str, val.json_key, float_val)
-                                await writer.write_value(broker.id, topic_str, val.json_key, float_val, datetime.now(timezone.utc))
-                            elif not is_non_finite and value_str and value_str != "?":
-                                logger.debug("WRITE_STR [%s] %s %s=%r", broker.id, topic_str, val.json_key, value_str)
-                                await writer.write_string_value(broker.id, topic_str, val.json_key, value_str, datetime.now(timezone.utc))
-                            else:
-                                logger.debug("SKIP [%s] %s key=%r — not storable: %r", broker.id, topic_str, val.json_key, value_str)
+                            logger.debug("SKIP [%s] %s key=%r — not storable: %r", broker.id, topic_str, val.json_key, value_str)
 
-                    for q in list(subscribers):
-                        q.put_nowait((broker.id, topic_str))
+                for q in list(subscribers):
+                    q.put_nowait((broker.id, topic_str))
 
         except aiomqtt.MqttError as e:
             logger.warning("Broker '%s' connection error: %s — reconnecting in %ds", broker.name, e, reconnect_interval)
-            await asyncio.sleep(reconnect_interval)
         except Exception:
             logger.exception("Unexpected error for broker '%s' — reconnecting in %ds", broker.name, reconnect_interval)
-            await asyncio.sleep(reconnect_interval)
+        finally:
+            try:
+                await client.__aexit__(None, None, None)
+            except Exception:
+                pass
+
+        await asyncio.sleep(reconnect_interval)
 
 
 _broker_tasks: list[asyncio.Task] = []

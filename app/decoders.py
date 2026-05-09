@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-from __future__ import annotations
-
 import json
-
 
 def format_value(value: str, decimals: int) -> str:
     """Round a numeric string to *decimals* decimal places.
@@ -39,7 +36,7 @@ def decode(payload: str, decoder: str, json_key: str, decimals: int | None = Non
     elif decoder == "json":
         try:
             data = json.loads(payload)
-        except (json.JSONDecodeError, ValueError):
+        except json.JSONDecodeError:
             return "?"
         try:
             for key in json_key.split("."):

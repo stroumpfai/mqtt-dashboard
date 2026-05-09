@@ -5,13 +5,18 @@ import logging
 import os
 from datetime import datetime, timezone
 
+from influxdb_client import Point
 from nicegui import app, ui
 from nicegui.client import Client
 
 from config import load_config
-from influx import load_influxdb_config, open_writer, create_writer, close_writer, InfluxWriter
+from influx import load_influxdb_config, open_writer, create_writer, close_writer, InfluxWriter, MEASUREMENT
 from mqtt_manager import start_all, stop_all
-from ui.dashboard import build_dashboard, update_label, update_minmax_label, update_sparkline_label, slots_for_topic
+from ui.dashboard import (
+    LabelMap, MinMaxLabelMap, SparklineLabelMap,
+    build_dashboard, update_label, update_minmax_label, update_sparkline_label, slots_for_topic,
+)
+
 
 config = load_config(os.getenv("CONFIG_PATH", "/config/config.json"))
 
@@ -45,8 +50,6 @@ async def _startup() -> None:
         app.shutdown()
 
     # Record dashboard boot time in InfluxDB (visible in Grafana as boot events)
-    from influx import MEASUREMENT
-    from influxdb_client import Point
     boot_time = datetime.now(timezone.utc)
     boot_point = (
         Point(MEASUREMENT)
@@ -63,7 +66,33 @@ async def _startup() -> None:
     except Exception:
         logger.exception("Failed to record boot time — check token/bucket/org in influxdb.json")
 
-    await start_all(config.brokers, config.tabs, _write_client, subscribers, config.no_display)
+    start_all(config.brokers, config.tabs, _write_client, subscribers, config.no_display)
+
+
+async def _watch(
+    q: asyncio.Queue[tuple[str, str]],
+    label_map: LabelMap,
+    minmax_label_map: MinMaxLabelMap,
+    sparkline_map: SparklineLabelMap,
+) -> None:
+    async with open_writer(influxdb_cfg) as reader:
+        try:
+            while True:
+                broker_id, topic = await q.get()
+                logger.debug("WATCH got (%s, %s) — label_slots=%s minmax_slots=%s sparkline_slots=%s",
+                             broker_id, topic,
+                             slots_for_topic(label_map, broker_id, topic),
+                             slots_for_topic(minmax_label_map, broker_id, topic),
+                             slots_for_topic(sparkline_map, broker_id, topic))
+                now = datetime.now(timezone.utc)
+                for slot_key in slots_for_topic(label_map, broker_id, topic):
+                    await update_label(label_map, reader, broker_id, topic, slot_key, now)
+                for slot_key in slots_for_topic(minmax_label_map, broker_id, topic):
+                    await update_minmax_label(minmax_label_map, reader, broker_id, topic, slot_key, now)
+                for slot_key in slots_for_topic(sparkline_map, broker_id, topic):
+                    await update_sparkline_label(sparkline_map, reader, broker_id, topic, slot_key, now)
+        except Exception:
+            logger.exception("_watch() crashed")
 
 
 app.on_startup(_startup)
@@ -74,7 +103,6 @@ app.on_shutdown(_shutdown)
 async def index(client: Client) -> None:
     label_map, minmax_label_map, sparkline_map = build_dashboard(config)
 
-    # Populate all cards immediately from InfluxDB on page load
     now = datetime.now(timezone.utc)
     async with open_writer(influxdb_cfg) as reader:
         for broker_id, topic, slot_key in label_map:
@@ -86,30 +114,7 @@ async def index(client: Client) -> None:
 
     q: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
     subscribers.append(q)
-
-    async def _watch() -> None:
-        async with open_writer(influxdb_cfg) as reader:
-            try:
-                while True:
-                    broker_id, topic = await q.get()
-                    logger.debug("WATCH got (%s, %s) — label_slots=%s minmax_slots=%s sparkline_slots=%s",
-                                 broker_id, topic,
-                                 slots_for_topic(label_map, broker_id, topic),
-                                 slots_for_topic(minmax_label_map, broker_id, topic),
-                                 slots_for_topic(sparkline_map, broker_id, topic))
-                    now = datetime.now(timezone.utc)
-                    for slot_key in slots_for_topic(label_map, broker_id, topic):
-                        await update_label(label_map, reader, broker_id, topic, slot_key, now)
-                    for slot_key in slots_for_topic(minmax_label_map, broker_id, topic):
-                        await update_minmax_label(minmax_label_map, reader, broker_id, topic, slot_key, now)
-                    for slot_key in slots_for_topic(sparkline_map, broker_id, topic):
-                        await update_sparkline_label(sparkline_map, reader, broker_id, topic, slot_key, now)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("_watch() crashed")
-
-    task = asyncio.create_task(_watch())
+    task = asyncio.create_task(_watch(q, label_map, minmax_label_map, sparkline_map))
 
     def _on_disconnect() -> None:
         task.cancel()

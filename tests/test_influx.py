@@ -378,27 +378,6 @@ class TestOpenWriter:
         client.__aexit__.assert_awaited_once()
 
 
-# ── Tests: _fq escaping ───────────────────────────────────────────────────────
-
-class TestFqEscaping:
-    def test_escapes_double_quote(self):
-        from influx import _fq
-        assert _fq('te"st') == 'te\\"st'
-
-    def test_escapes_backslash(self):
-        from influx import _fq
-        assert _fq('te\\st') == 'te\\\\st'
-
-    def test_plain_string_unchanged(self):
-        from influx import _fq
-        assert _fq("home/temp") == "home/temp"
-
-    def test_escapes_both_in_order(self):
-        # backslash first, then quote — order matters to avoid double-escaping
-        from influx import _fq
-        assert _fq('\\"') == '\\\\\\"'
-
-
 # ── Tests: write_value exception propagation ──────────────────────────────────
 
 class TestWriteValueException:

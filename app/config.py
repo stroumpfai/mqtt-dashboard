@@ -61,6 +61,7 @@ class BrokerConfig:
     port: int = 1883
     username: str | None = None
     password: str | None = None
+    tls: bool = False
 
 
 @dataclass
@@ -235,6 +236,9 @@ def load_config(path: str) -> AppConfig:
             raise ValueError(
                 f"'port' in {b_ctx} must be an integer between 1 and 65535, got {port!r}"
             )
+        tls = b.get("tls", False)
+        if not isinstance(tls, bool):
+            raise ValueError(f"'tls' in {b_ctx} must be a boolean, got {tls!r}")
         brokers.append(BrokerConfig(
             id=b["id"],
             name=b["name"],
@@ -242,6 +246,7 @@ def load_config(path: str) -> AppConfig:
             port=port,
             username=b.get("username"),
             password=b.get("password"),
+            tls=tls,
         ))
 
     seen_ids: set[str] = set()

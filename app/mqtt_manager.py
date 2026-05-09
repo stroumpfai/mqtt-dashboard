@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import ssl
 from datetime import datetime, timezone
 
 import aiomqtt
@@ -52,8 +53,24 @@ async def run_broker(
             kwargs["username"] = broker.username
         if broker.password:
             kwargs["password"] = broker.password
+        if broker.tls:
+            kwargs["tls_params"] = aiomqtt.TLSParameters()
 
-        logger.info("Broker '%s': connecting to %s:%d …", broker.name, broker.host, broker.port)
+        has_tls = "tls_params" in kwargs or "tls_context" in kwargs
+        logger.info(
+            "Broker '%s': connecting to %s:%d (auth=%s, tls=%s) …",
+            broker.name, broker.host, broker.port,
+            "yes" if broker.username else "no",
+            "yes" if has_tls else "no",
+        )
+        if broker.port == 8883 and not has_tls:
+            logger.warning(
+                "Broker '%s': port 8883 typically requires TLS but no tls_params/tls_context "
+                "is configured — connection will likely time out waiting for TLS handshake",
+                broker.name,
+            )
+
+        t0 = asyncio.get_event_loop().time()
         client = aiomqtt.Client(**kwargs)
         try:
             # asyncio.timeout covers the TCP connect + MQTT handshake;
@@ -61,16 +78,36 @@ async def run_broker(
             async with asyncio.timeout(30):
                 await client.__aenter__()
         except TimeoutError:
+            elapsed = asyncio.get_event_loop().time() - t0
             logger.warning(
-                "Broker '%s' connection timed out after 30s — reconnecting in %ds",
-                broker.name, reconnect_interval,
+                "Broker '%s' connection timed out after %.1fs "
+                "(port=%d, auth=%s, tls=%s) — reconnecting in %ds",
+                broker.name, elapsed, broker.port,
+                "yes" if broker.username else "no",
+                "yes" if has_tls else "no",
+                reconnect_interval,
+            )
+            await asyncio.sleep(reconnect_interval)
+            continue
+        except ssl.SSLError as e:
+            logger.warning(
+                "Broker '%s' TLS/SSL error: [%s] %s — "
+                "check certificate validity and TLS configuration; reconnecting in %ds",
+                broker.name, type(e).__name__, e, reconnect_interval,
+            )
+            await asyncio.sleep(reconnect_interval)
+            continue
+        except OSError as e:
+            logger.warning(
+                "Broker '%s' network error: [%s] %s — reconnecting in %ds",
+                broker.name, type(e).__name__, e, reconnect_interval,
             )
             await asyncio.sleep(reconnect_interval)
             continue
         except aiomqtt.MqttError as e:
             logger.warning(
-                "Broker '%s' connection error: %s — reconnecting in %ds",
-                broker.name, e, reconnect_interval,
+                "Broker '%s' MQTT error during connect: [%s] %s — reconnecting in %ds",
+                broker.name, type(e).__name__, e, reconnect_interval,
             )
             await asyncio.sleep(reconnect_interval)
             continue

@@ -15,7 +15,6 @@ from influxdb_client.client.influxdb_client_async import InfluxDBClientAsync
 
 MEASUREMENT = "mqtt_value"
 
-
 def _fq(s: str) -> str:
     """Escape a string for safe embedding in a Flux double-quoted string literal."""
     return s.replace("\\", "\\\\").replace('"', '\\"')

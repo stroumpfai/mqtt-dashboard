@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import ssl
 import sys
 from pathlib import Path
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -25,7 +26,7 @@ sys.modules["influxdb_client.client.write_api"] = MagicMock()
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
 
-from mqtt_manager import run_broker, start_all, _broker_tasks  # noqa: E402
+from mqtt_manager import run_broker, start_all, stop_all, _broker_tasks, _disconnect  # noqa: E402
 from config import BrokerConfig, AreaConfig, TopicConfig, ValueConfig, TabConfig, NoDisplayTopicConfig, NoDisplayValueConfig  # noqa: E402
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -367,7 +368,7 @@ class TestStartAll:
 
         async def _run():
             initial = len(_broker_tasks)
-            await start_all(brokers, tabs, writer, subscribers)
+            start_all(brokers, tabs, writer, subscribers)
             new_tasks = _broker_tasks[initial:]
             assert len(new_tasks) == 2
             assert new_tasks[0].get_name() == "mqtt-b1"
@@ -382,7 +383,7 @@ class TestStartAll:
 
         async def _run():
             initial = len(_broker_tasks)
-            await start_all([], [], writer, subscribers)
+            start_all([], [], writer, subscribers)
             assert len(_broker_tasks) == initial
 
         asyncio.run(_run())
@@ -407,7 +408,7 @@ class TestStartAll:
         async def _run():
             initial = len(_broker_tasks)
             with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
-                await start_all(brokers, tabs, writer, subscribers)
+                start_all(brokers, tabs, writer, subscribers)
             await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
 
         asyncio.run(_run())
@@ -428,7 +429,7 @@ class TestStartAll:
         async def _run():
             initial = len(_broker_tasks)
             with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
-                await start_all(brokers, tabs, writer, subscribers)
+                start_all(brokers, tabs, writer, subscribers)
             await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
 
         asyncio.run(_run())
@@ -459,7 +460,7 @@ class TestStartAll:
         async def _run():
             initial = len(_broker_tasks)
             with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
-                await start_all(brokers, tabs, writer, subscribers)
+                start_all(brokers, tabs, writer, subscribers)
             await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
 
         asyncio.run(_run())
@@ -487,7 +488,7 @@ class TestStartAll:
         async def _run():
             initial = len(_broker_tasks)
             with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
-                await start_all(brokers, tabs, writer, subscribers)
+                start_all(brokers, tabs, writer, subscribers)
             await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
 
         asyncio.run(_run())
@@ -516,7 +517,7 @@ class TestStartAll:
             initial = len(_broker_tasks)
             with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
                 with caplog.at_level(logging.WARNING, logger="mqtt_manager"):
-                    await start_all(brokers, tabs, writer, subscribers)
+                    start_all(brokers, tabs, writer, subscribers)
             await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
 
         asyncio.run(_run())
@@ -684,7 +685,7 @@ class TestStartAllNoDisplay:
         async def _run():
             initial = len(_broker_tasks)
             with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
-                await start_all(brokers, [], _make_writer(), [], no_display=nd)
+                start_all(brokers, [], _make_writer(), [], no_display=nd)
             await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
 
         asyncio.run(_run())
@@ -706,7 +707,7 @@ class TestStartAllNoDisplay:
         async def _run():
             initial = len(_broker_tasks)
             with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
-                await start_all(brokers, [], _make_writer(), [], no_display=nd)
+                start_all(brokers, [], _make_writer(), [], no_display=nd)
             await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
 
         asyncio.run(_run())
@@ -745,8 +746,148 @@ class TestStartAllNoDisplay:
         async def _run():
             initial = len(_broker_tasks)
             with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
-                await start_all(brokers, [], _make_writer(), [], no_display=None)
+                start_all(brokers, [], _make_writer(), [], no_display=None)
             await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
 
         asyncio.run(_run())
         assert captured["b"] == {}
+
+
+# ── Tests: _build_client_kwargs ───────────────────────────────────────────────
+
+class TestBuildClientKwargs:
+    def test_tls_true_adds_tls_params(self):
+        """broker.tls=True → tls_params kwarg passed to aiomqtt.Client."""
+        broker = BrokerConfig(id="b", name="B", host="localhost", tls=True)
+        client = _client_mock([])
+        client_cls = MagicMock(return_value=client)
+
+        async def _run():
+            with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
+                with pytest.raises(asyncio.CancelledError):
+                    await run_broker(broker, _make_topic_map("t/1"), _make_writer(), [])
+
+        with patch.object(_aiomqtt_mock, "Client", client_cls):
+            asyncio.run(_run())
+
+        assert "tls_params" in client_cls.call_args.kwargs
+
+    def test_port_8883_without_tls_logs_warning(self, caplog):
+        """port=8883 with tls=False → warning about missing TLS is logged."""
+        import logging
+        broker = BrokerConfig(id="b", name="B", host="host", port=8883, tls=False)
+        client = _client_mock([])
+
+        async def _run():
+            with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
+                with pytest.raises(asyncio.CancelledError):
+                    await run_broker(broker, _make_topic_map("t/1"), _make_writer(), [])
+
+        with patch.object(_aiomqtt_mock, "Client", return_value=client), \
+             caplog.at_level(logging.WARNING, logger="mqtt_manager"):
+            asyncio.run(_run())
+
+        assert any("8883" in r.message and "TLS" in r.message for r in caplog.records)
+
+
+# ── Tests: _attempt_connect error paths ───────────────────────────────────────
+
+class TestAttemptConnect:
+    """Each test verifies that a specific __aenter__ exception triggers sleep+retry."""
+
+    def _run_connect_error(self, exc: BaseException) -> list[int]:
+        """
+        Run run_broker with a client whose __aenter__ always raises *exc*.
+
+        Uses a counter mock for asyncio.sleep: first call succeeds (so
+        _attempt_connect returns None and `if client is None: continue` is
+        exercised), second call raises CancelledError to stop the loop.
+        """
+        sleep_calls: list[int] = []
+
+        def _mock_sleep(n: int) -> None:
+            sleep_calls.append(n)
+            if len(sleep_calls) >= 2:
+                raise asyncio.CancelledError
+
+        client = MagicMock()
+        client.__aenter__ = AsyncMock(side_effect=exc)
+        client.__aexit__ = AsyncMock(return_value=False)
+
+        async def _run():
+            with pytest.raises(asyncio.CancelledError):
+                await run_broker(_make_broker_cfg(), _make_topic_map("t/1"), _make_writer(), [])
+
+        with patch.object(_aiomqtt_mock, "Client", return_value=client), \
+             patch("asyncio.sleep", AsyncMock(side_effect=_mock_sleep)):
+            asyncio.run(_run())
+
+        return sleep_calls
+
+    def test_timeout_error_sleeps_and_retries(self):
+        assert self._run_connect_error(TimeoutError())[0] == 5
+
+    def test_ssl_error_sleeps_and_retries(self):
+        assert self._run_connect_error(ssl.SSLError("handshake failed"))[0] == 5
+
+    def test_os_error_sleeps_and_retries(self):
+        assert self._run_connect_error(OSError("connection refused"))[0] == 5
+
+    def test_mqtt_error_sleeps_and_retries(self):
+        assert self._run_connect_error(_FakeMqttError("connect failed"))[0] == 5
+
+    def test_unexpected_error_sleeps_and_retries(self):
+        assert self._run_connect_error(ValueError("unexpected"))[0] == 5
+
+    def test_none_return_triggers_continue_no_extra_sleep(self):
+        """_attempt_connect returning None causes `continue`; no extra sleep between retries."""
+        calls = self._run_connect_error(OSError("refused"))
+        assert len(calls) == 2
+        assert all(s == 5 for s in calls)
+
+
+# ── Tests: _disconnect ────────────────────────────────────────────────────────
+
+class TestDisconnect:
+    def test_aexit_exception_is_suppressed(self):
+        """_disconnect swallows any exception raised by client.__aexit__."""
+        client = MagicMock()
+        client.__aexit__ = AsyncMock(side_effect=RuntimeError("close error"))
+        asyncio.run(_disconnect(client))  # must not raise
+
+    def test_aexit_called_with_none_args(self):
+        """_disconnect calls __aexit__(None, None, None)."""
+        client = MagicMock()
+        client.__aexit__ = AsyncMock(return_value=False)
+        asyncio.run(_disconnect(client))
+        client.__aexit__.assert_called_once_with(None, None, None)
+
+
+# ── Tests: stop_all ───────────────────────────────────────────────────────────
+
+class TestStopAll:
+    def test_cancels_tasks_and_clears_list(self):
+        """stop_all cancels every broker task and empties _broker_tasks."""
+        async def _run():
+            _broker_tasks.clear()
+
+            async def _never_done():
+                await asyncio.sleep(3600)
+
+            task = asyncio.create_task(_never_done(), name="mqtt-test")
+            _broker_tasks.append(task)
+
+            await stop_all()
+
+            assert _broker_tasks == []
+            assert task.cancelled()
+
+        asyncio.run(_run())
+
+    def test_empty_list_no_error(self):
+        """stop_all on an empty task list completes without error."""
+        async def _run():
+            _broker_tasks.clear()
+            await stop_all()
+
+        asyncio.run(_run())

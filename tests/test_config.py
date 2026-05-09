@@ -88,6 +88,11 @@ class TestCardField:
         cfg = load_config(path)
         assert cfg.tabs[0].areas[0].topics[0].values[0].card == ["minmax"]
 
+    def test_value_empty_card_list_raises(self):
+        path = _write_config(_cfg_with_value(card=[]))
+        with pytest.raises(ValueError, match="'card'"):
+            load_config(path)
+
 
 def _broker(**overrides):
     """Minimal valid broker dict, with optional field overrides."""
@@ -368,6 +373,11 @@ class TestMiscValidation:
         f.close()
         with pytest.raises(json.JSONDecodeError):
             load_config(f.name)
+
+    def test_tls_non_boolean_raises(self):
+        path = _write_config({"brokers": [_broker(tls="true")]})
+        with pytest.raises(ValueError, match="'tls'"):
+            load_config(path)
 
     def test_port_negative_raises(self):
         path = _write_config({"brokers": [_broker(port=-1)]})

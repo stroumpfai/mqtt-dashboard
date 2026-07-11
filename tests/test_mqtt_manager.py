@@ -26,7 +26,7 @@ sys.modules["influxdb_client.client.write_api"] = MagicMock()
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
 
-from mqtt_manager import run_broker, start_all, stop_all, _broker_tasks, _disconnect  # noqa: E402
+from mqtt_manager import run_broker, start_all, stop_all, _broker_tasks, _disconnect, MAX_STRING_VALUE_LEN  # noqa: E402
 from config import BrokerConfig, AreaConfig, TopicConfig, ValueConfig, TabConfig, NoDisplayTopicConfig, NoDisplayValueConfig  # noqa: E402
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -351,6 +351,46 @@ class TestRunBroker:
         writer.write_value.assert_not_called()
         writer.write_string_value.assert_called_once()
         assert queue.qsize() == 1
+        assert queue.get_nowait() == ("b", "test/t")
+
+    def test_long_string_payload_truncated(self):
+        """Oversized non-numeric payload is capped at MAX_STRING_VALUE_LEN before writing."""
+        writer = _make_writer()
+        subscribers: list[asyncio.Queue] = []
+        long_payload = b"x" * (MAX_STRING_VALUE_LEN * 4)
+        client = _client_mock([_mock_message("test/t", long_payload)])
+
+        async def _run():
+            with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
+                with pytest.raises(asyncio.CancelledError):
+                    await run_broker(_make_broker_cfg(), _make_topic_map("test/t"), writer, subscribers)
+
+        with patch.object(_aiomqtt_mock, "Client", return_value=client):
+            asyncio.run(_run())
+
+        writer.write_string_value.assert_called_once()
+        written_value = writer.write_string_value.call_args.args[3]
+        assert written_value == "x" * MAX_STRING_VALUE_LEN
+
+    def test_full_queue_drops_oldest_notification(self):
+        """A full subscriber queue drops its oldest entry instead of raising or growing."""
+        writer = _make_writer()
+        queue: asyncio.Queue = asyncio.Queue(maxsize=2)
+        queue.put_nowait(("b", "old/1"))
+        queue.put_nowait(("b", "old/2"))
+        subscribers = [queue]
+        client = _client_mock([_mock_message("test/t", b"1.0")])
+
+        async def _run():
+            with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
+                with pytest.raises(asyncio.CancelledError):
+                    await run_broker(_make_broker_cfg(), _make_topic_map("test/t"), writer, subscribers)
+
+        with patch.object(_aiomqtt_mock, "Client", return_value=client):
+            asyncio.run(_run())
+
+        assert queue.qsize() == 2
+        assert queue.get_nowait() == ("b", "old/2")
         assert queue.get_nowait() == ("b", "test/t")
 
 

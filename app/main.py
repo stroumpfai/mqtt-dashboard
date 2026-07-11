@@ -28,7 +28,10 @@ logger = logging.getLogger(__name__)
 logger.info("MQTT Dashboard version=%s build=%s", os.getenv("VERSION", "dev"), os.getenv("BUILD_TIME", "unknown"))
 influxdb_cfg = load_influxdb_config(os.getenv("INFLUXDB_CONFIG_PATH", "/config/influxdb.json"))
 
-# Fan-out: each connected browser client appends its queue here
+# Fan-out: each connected browser client appends its queue here.
+# Bounded — mqtt_manager drops the oldest notification when a queue is full,
+# so a message flood or stalled client cannot grow memory without limit.
+QUEUE_MAXSIZE = 100
 subscribers: list[asyncio.Queue[tuple[str, str]]] = []
 
 # Shared write client kept open for the app's lifetime
@@ -112,7 +115,7 @@ async def index(client: Client) -> None:
         for broker_id, topic, slot_key in sparkline_map:
             await update_sparkline_label(sparkline_map, reader, broker_id, topic, slot_key, now)
 
-    q: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+    q: asyncio.Queue[tuple[str, str]] = asyncio.Queue(maxsize=QUEUE_MAXSIZE)
     subscribers.append(q)
     task = asyncio.create_task(_watch(q, label_map, minmax_label_map, sparkline_map))
 

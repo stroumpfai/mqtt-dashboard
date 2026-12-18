@@ -49,8 +49,9 @@ async def _startup() -> None:
     _write_client = await create_writer(influxdb_cfg)
 
     if not await _write_client.health_check():
-        logger.error("InfluxDB unreachable at %s — shutting down", influxdb_cfg.url)
+        logger.error("InfluxDB unreachable or unauthorized at %s — shutting down", influxdb_cfg.url)
         app.shutdown()
+        return
 
     # Record dashboard boot time in InfluxDB (visible in Grafana as boot events)
     boot_time = datetime.now(timezone.utc)
@@ -107,13 +108,18 @@ async def index(client: Client) -> None:
     label_map, minmax_label_map, sparkline_map = build_dashboard(config)
 
     now = datetime.now(timezone.utc)
-    async with open_writer(influxdb_cfg) as reader:
-        for broker_id, topic, slot_key in label_map:
-            await update_label(label_map, reader, broker_id, topic, slot_key, now)
-        for broker_id, topic, slot_key in minmax_label_map:
-            await update_minmax_label(minmax_label_map, reader, broker_id, topic, slot_key, now)
-        for broker_id, topic, slot_key in sparkline_map:
-            await update_sparkline_label(sparkline_map, reader, broker_id, topic, slot_key, now)
+    try:
+        async with open_writer(influxdb_cfg) as reader:
+            for broker_id, topic, slot_key in label_map:
+                await update_label(label_map, reader, broker_id, topic, slot_key, now)
+            for broker_id, topic, slot_key in minmax_label_map:
+                await update_minmax_label(minmax_label_map, reader, broker_id, topic, slot_key, now)
+            for broker_id, topic, slot_key in sparkline_map:
+                await update_sparkline_label(sparkline_map, reader, broker_id, topic, slot_key, now)
+    except Exception as exc:
+        # Don't let an InfluxDB hiccup dump a full traceback per page load — the
+        # page still renders (empty), and live updates arrive via _watch().
+        logger.warning("Initial InfluxDB load failed, rendering empty: %s", exc)
 
     q: asyncio.Queue[tuple[str, str]] = asyncio.Queue(maxsize=QUEUE_MAXSIZE)
     subscribers.append(q)

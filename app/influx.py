@@ -36,9 +36,11 @@ def load_influxdb_config(path: str) -> InfluxDBConfig:
     """Load config from a JSON file. Keys: url, token, org, bucket."""
     with open(path) as f:
         data = json.load(f)
+    # Strip whitespace on the token — a stray trailing space gets sent in the
+    # "Authorization: Token …" header and InfluxDB rejects it with a 401.
     return InfluxDBConfig(
-        url=data["url"],
-        token=data.get("token", ""),
+        url=data["url"].strip(),
+        token=data.get("token", "").strip(),
         org=data["org"],
         bucket=data["bucket"],
     )
@@ -217,9 +219,26 @@ class InfluxWriter:
         return result
 
     async def health_check(self) -> bool:
+        """Verify InfluxDB is reachable AND the token is authorized.
+
+        ping() is unauthenticated in InfluxDB 2.x (returns 204 regardless of
+        token), so it cannot detect a bad/expired token. Follow it with a
+        trivial authenticated query so a misconfigured token fails loudly at
+        startup instead of via a 401 traceback on every page request.
+        """
         try:
-            return await self._client.ping()
+            if not await self._client.ping():
+                logger.error("InfluxDB ping failed at %s", self._config.url)
+                return False
+            await self._client.query_api().query(
+                "buckets() |> limit(n: 1)", org=self._config.org
+            )
+            return True
         except Exception:
+            logger.exception(
+                "InfluxDB health check failed (unreachable or unauthorized) at %s",
+                self._config.url,
+            )
             return False
 
 

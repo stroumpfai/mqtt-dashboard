@@ -113,6 +113,17 @@ class TestLoadInfluxDBConfig:
 
         assert cfg.token == ""
 
+    def test_strips_whitespace_from_token_and_url(self):
+        data = {"url": " http://db:8086 ", "token": "mytoken \n", "org": "acme", "bucket": "sensors"}
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            json.dump(data, f)
+            path = f.name
+
+        cfg = load_influxdb_config(path)
+
+        assert cfg.token == "mytoken"
+        assert cfg.url == "http://db:8086"
+
 
 # ── Tests: InfluxWriter.write_value ──────────────────────────────────────────
 
@@ -346,6 +357,22 @@ class TestInfluxWriterHealthCheck:
     def test_returns_false_when_ping_raises(self):
         client = _make_client()
         client.ping = AsyncMock(side_effect=ConnectionError("unreachable"))
+        writer = InfluxWriter(client, _make_config())
+
+        assert asyncio.run(writer.health_check()) is False
+
+    def test_returns_false_when_ping_returns_false(self):
+        client = _make_client()
+        client.ping = AsyncMock(return_value=False)
+        writer = InfluxWriter(client, _make_config())
+
+        assert asyncio.run(writer.health_check()) is False
+
+    def test_returns_false_when_authenticated_query_unauthorized(self):
+        # ping is unauthenticated and passes, but the token is rejected on query.
+        client = _make_client()
+        client.ping = AsyncMock(return_value=True)
+        client.query_api.return_value.query = AsyncMock(side_effect=Exception("401 unauthorized"))
         writer = InfluxWriter(client, _make_config())
 
         assert asyncio.run(writer.health_check()) is False

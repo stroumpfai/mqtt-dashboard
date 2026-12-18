@@ -5,3 +5,5 @@ __pycache__/
 .claude/
 config/influxdb.json
 config/config.json
+config/config-ttn-only.json
+Caddyfile

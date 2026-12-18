@@ -119,14 +119,16 @@ async def index(client: Client) -> None:
     subscribers.append(q)
     task = asyncio.create_task(_watch(q, label_map, minmax_label_map, sparkline_map))
 
-    def _on_disconnect() -> None:
+    def _on_delete() -> None:
         task.cancel()
         try:
             subscribers.remove(q)
         except ValueError:
             pass
 
-    client.on_disconnect(_on_disconnect)
+    # on_delete, not on_disconnect: since NiceGUI 3.0 on_disconnect fires on any
+    # transient socket drop, and the client may reconnect to this same page.
+    client.on_delete(_on_delete)
 
 
 ui.run(host="0.0.0.0", port=8080, title="MQTT Dashboard", reload=False)

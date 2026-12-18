@@ -188,7 +188,9 @@ def build_dashboard(config: AppConfig) -> tuple[LabelMap, MinMaxLabelMap, Sparkl
 
         with ui.tab_panels(tabs, value=tab_widgets[0] if tab_widgets else None).classes("w-full bg-transparent q-mt-md"):
             for tab_cfg, tab_widget in zip(config.tabs, tab_widgets):
-                with ui.tab_panel(tab_widget).classes("q-pa-none"):
+                # Inline style: NiceGUI 3+ puts Quasar classes in a CSS layer, so
+                # q-pa-none loses to NiceGUI's own .nicegui-tab-panel padding.
+                with ui.tab_panel(tab_widget).style("padding: 0"):
                     for area in tab_cfg.areas:
                         ui.label(area.name).classes("text-weight-medium text-grey-8 q-mb-none q-mt-md").style(f"font-size: {f.area}px")
                         with ui.element("div").classes("flex flex-wrap gap-4 w-full"):

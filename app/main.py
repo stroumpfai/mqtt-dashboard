@@ -137,4 +137,6 @@ async def index(client: Client) -> None:
     client.on_delete(_on_delete)
 
 
-ui.run(host="0.0.0.0", port=8080, title="MQTT Dashboard", reload=False)
+# reconnect_timeout: keep a page's client alive across short network drops so
+# the browser reconnects in place instead of reloading back to the first tab.
+ui.run(host="0.0.0.0", port=8080, title="MQTT Dashboard", reload=False, reconnect_timeout=30)

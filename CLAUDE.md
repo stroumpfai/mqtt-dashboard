@@ -73,6 +73,8 @@ docker compose up --build
 Config is volume-mounted read-only into the container at `/config/`.
 
 ## Image Size
-- Current: ~65MB (python:3.12-alpine + NiceGUI + aiomqtt)
-- NiceGUI's bundled JS/CSS assets are the main bulk — unavoidable with this stack
+- Current: ~153MB unpacked (`docker images` shows ~208MB) — NiceGUI 4.2 + aiomqtt + influxdb-client on python:3.12-alpine
+- The `pip install` layer is the bulk; NiceGUI itself is ~27MB, and `uvicorn[standard]` (required by NiceGUI) brings uvloop, httptools, watchfiles
+- Dependencies are installed with `--no-compile`: saves ~39MB of `.pyc` at the cost of ~1.4s slower cold start
+- pip in the image comes from the base layer, so uninstalling it would not shrink the image
 - Alpine was chosen over `python:3.12-slim` to minimize base image size

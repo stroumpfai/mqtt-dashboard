@@ -22,6 +22,18 @@ RUN pip install --no-cache-dir --no-compile -r requirements.txt \
 
 COPY app/ ./app/
 
+# Run as an unprivileged user, 1000:1000 by default. Another id can be set at
+# run time (docker run --user, or APP_UID / APP_GID in docker-compose.yml);
+# the host folder mounted at /data must be writable by it.
+# site-packages is read-only for this user, so keep compiled bytecode in a
+# folder any user can write to instead (see --no-compile above).
+ENV PYTHONPYCACHEPREFIX=/var/cache/pycache
+RUN addgroup -g 1000 app \
+ && adduser -D -H -u 1000 -G app app \
+ && mkdir -p /data $PYTHONPYCACHEPREFIX \
+ && chown app:app /data \
+ && chmod 1777 $PYTHONPYCACHEPREFIX
+
 ARG BUILD_TIME=unknown
 ARG VERSION=dev
 ENV BUILD_TIME=$BUILD_TIME
@@ -33,5 +45,7 @@ ENV DATA_PATH=/data/mqtt-dashboard.db
 VOLUME /data
 
 EXPOSE 8080
+
+USER app
 
 CMD ["python", "app/main.py"]

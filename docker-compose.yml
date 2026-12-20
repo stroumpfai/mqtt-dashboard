@@ -6,6 +6,9 @@ services:
         BUILD_TIME: ${BUILD_TIME:-unknown}
         VERSION: ${VERSION:-dev}
     image: mqtt-dashboard:latest
+    # Set APP_UID / APP_GID in the environment or in a .env file to run as
+    # another user; ./data must be writable by it.
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
     ports:
       - "8080:8080"
     volumes:

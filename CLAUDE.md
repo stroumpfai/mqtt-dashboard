@@ -84,9 +84,12 @@ docker compose up --build
 
 Config is volume-mounted read-only into the container at `/config/`. The SQLite file lives in a writable volume mounted at `/data/`.
 
+The container runs as the unprivileged user `app` with UID and GID 1000. The host folder mounted at `/data/` must be writable by that user, and the config readable. To run as another id, set `APP_UID` and `APP_GID` in the environment or in a `.env` file next to `docker-compose.yml`; no rebuild is needed.
+
 ## Image Size
 - Current: `docker images` shows ~140MB — NiceGUI 4.2 + aiomqtt on python:3.12-alpine
 - Dependencies are installed with `--no-compile`: saves ~39MB of `.pyc` at the cost of ~1.4s slower cold start
+- Because the app user cannot write to site-packages, bytecode compiled at first start goes to `/var/cache/pycache` (`PYTHONPYCACHEPREFIX`) and is reused on container restart
 - The Dockerfile removes what NiceGUI installs but the app never uses (~50MB): `uvloop`, `watchfiles`, `httptools`, `Pygments`, `docutils`, `PyYAML`, and the browser bundles of all NiceGUI elements except echart. `pip check` therefore reports missing `docutils` and `pygments`; that is expected
 - Before using `ui.markdown`, `ui.code`, `ui.restructured_text`, `ui.plotly`, `ui.mermaid`, `ui.codemirror`, `ui.aggrid`, `ui.json_editor`, `ui.scene`, `ui.xterm` or `ui.leaflet`, take the matching entry out of that removal list
 - After a NiceGUI upgrade, start the container and load the page once: a removed package that became a startup import fails at boot

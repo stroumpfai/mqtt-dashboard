@@ -1,4 +1,4 @@
-FROM python:3.12-alpine
+FROM python:3.14-alpine
 
 WORKDIR /app
 
@@ -16,7 +16,7 @@ COPY requirements.txt .
 # Using one of these later means removing it from the list below.
 RUN pip install --no-cache-dir --no-compile -r requirements.txt \
  && pip uninstall -y uvloop watchfiles httptools Pygments docutils PyYAML \
- && cd /usr/local/lib/python3.12/site-packages/nicegui/elements \
+ && cd "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/nicegui/elements" \
  && rm -r plotly/dist mermaid/dist codemirror/dist aggrid/dist \
           json_editor/dist scene/dist xterm/dist leaflet/dist
 

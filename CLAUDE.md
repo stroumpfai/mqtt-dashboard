@@ -12,7 +12,7 @@ A small Python web application that displays live MQTT topic values from multipl
 - **NiceGUI** — Python UI framework (built on Vue/Quasar, WebSockets built-in)
 - **aiomqtt** — async MQTT client, one task per broker
 - **sqlite3** (stdlib) — persistence, no external database
-- **python:3.12-alpine** — base image for minimal footprint
+- **python:3.14-alpine** — base image for minimal footprint
 
 ## Architecture
 
@@ -86,12 +86,21 @@ Config is volume-mounted read-only into the container at `/config/`. The SQLite 
 
 The container runs as the unprivileged user `app` with UID and GID 1000. The host folder mounted at `/data/` must be writable by that user, and the config readable. To run as another id, set `APP_UID` and `APP_GID` in the environment or in a `.env` file next to `docker-compose.yml`; no rebuild is needed.
 
+## Development
+The host uses the same Python version as the container. `.python-version` pins it for `uv`; when changing it, change the `FROM` line in the `Dockerfile` too.
+
+```bash
+uv venv                                                       # creates .venv with the pinned Python
+uv pip install -r requirements.txt -r requirements-dev.txt
+.venv/bin/pytest
+```
+
 ## Image Size
-- Current: `docker images` shows ~140MB — NiceGUI 4.2 + aiomqtt on python:3.12-alpine
+- Current: `docker images` shows ~141MB — NiceGUI 4.2 + aiomqtt on python:3.14-alpine
 - Dependencies are installed with `--no-compile`: saves ~39MB of `.pyc` at the cost of ~1.4s slower cold start
 - Because the app user cannot write to site-packages, bytecode compiled at first start goes to `/var/cache/pycache` (`PYTHONPYCACHEPREFIX`) and is reused on container restart
 - The Dockerfile removes what NiceGUI installs but the app never uses (~50MB): `uvloop`, `watchfiles`, `httptools`, `Pygments`, `docutils`, `PyYAML`, and the browser bundles of all NiceGUI elements except echart. `pip check` therefore reports missing `docutils` and `pygments`; that is expected
 - Before using `ui.markdown`, `ui.code`, `ui.restructured_text`, `ui.plotly`, `ui.mermaid`, `ui.codemirror`, `ui.aggrid`, `ui.json_editor`, `ui.scene`, `ui.xterm` or `ui.leaflet`, take the matching entry out of that removal list
 - After a NiceGUI upgrade, start the container and load the page once: a removed package that became a startup import fails at boot
 - pip and other base-image tooling (~16MB) come from the base layer; removing them only helps with a flattened single-layer image, which was rejected because the image is pushed to a registry
-- Alpine was chosen over `python:3.12-slim` to minimize base image size
+- Alpine was chosen over `python:3.14-slim` to minimize base image size

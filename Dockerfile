@@ -1,5 +1,8 @@
 FROM python:3.14-alpine
 
+# Pick up Alpine security fixes published since the base image was built.
+RUN apk upgrade --no-cache
+
 WORKDIR /app
 
 COPY requirements.txt .

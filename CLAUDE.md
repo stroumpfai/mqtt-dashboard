@@ -96,7 +96,8 @@ uv pip install -r requirements.txt -r requirements-dev.txt
 ```
 
 ## Image Size
-- Current: `docker images` shows ~141MB — NiceGUI 4.2 + aiomqtt on python:3.14-alpine
+- Current: `docker images` shows ~146MB — NiceGUI 4.2 + aiomqtt on python:3.14-alpine
+- `apk upgrade` at the top of the Dockerfile picks up Alpine security fixes newer than the base image (~5MB)
 - Dependencies are installed with `--no-compile`: saves ~39MB of `.pyc` at the cost of ~1.4s slower cold start
 - Because the app user cannot write to site-packages, bytecode compiled at first start goes to `/var/cache/pycache` (`PYTHONPYCACHEPREFIX`) and is reused on container restart
 - The Dockerfile removes what NiceGUI installs but the app never uses (~50MB): `uvloop`, `watchfiles`, `httptools`, `Pygments`, `docutils`, `PyYAML`, and the browser bundles of all NiceGUI elements except echart. `pip check` therefore reports missing `docutils` and `pygments`; that is expected

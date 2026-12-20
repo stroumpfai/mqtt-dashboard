@@ -10,7 +10,7 @@ services:
       - "8080:8080"
     volumes:
       - ./config:/config:ro
-      - /home/david/work/docker/volumes/mqtt-dashboard/data:/data
+      - ./data:/data
     environment:
       - CONFIG_PATH=/config/config.json
       - DATA_PATH=/data/mqtt-dashboard.db

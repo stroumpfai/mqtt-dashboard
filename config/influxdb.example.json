@@ -1,6 +1,0 @@
-{
-  "url": "http://influxdb:8086",
-  "token": "",
-  "org": "mqtt",
-  "bucket": "mqtt"
-}

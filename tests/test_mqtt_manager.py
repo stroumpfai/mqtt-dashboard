@@ -17,25 +17,16 @@ _aiomqtt_mock = MagicMock()
 _aiomqtt_mock.MqttError = _FakeMqttError
 sys.modules["aiomqtt"] = _aiomqtt_mock
 
-# Also mock influxdb_client so influx.py can be imported without the package
-_influxdb_client_mock = MagicMock()
-sys.modules["influxdb_client"] = _influxdb_client_mock
-sys.modules["influxdb_client.client"] = MagicMock()
-sys.modules["influxdb_client.client.influxdb_client_async"] = MagicMock()
-sys.modules["influxdb_client.client.write_api"] = MagicMock()
-
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
 
 from mqtt_manager import run_broker, start_all, stop_all, _broker_tasks, _disconnect, MAX_STRING_VALUE_LEN  # noqa: E402
-from config import BrokerConfig, AreaConfig, TopicConfig, ValueConfig, TabConfig, NoDisplayTopicConfig, NoDisplayValueConfig  # noqa: E402
+from config import BrokerConfig, AreaConfig, TopicConfig, ValueConfig, TabConfig  # noqa: E402
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-def _make_writer() -> AsyncMock:
-    writer = AsyncMock()
-    writer.write_value = AsyncMock()
-    writer.write_string_value = AsyncMock()
-    return writer
+def _make_writer() -> MagicMock:
+    """Stand-in for the Store passed to the MQTT tasks."""
+    return MagicMock()
 
 
 def _make_broker_cfg(broker_id: str = "b", **kwargs) -> BrokerConfig:
@@ -590,7 +581,7 @@ class TestRunBrokerExtras:
     def test_write_failure_triggers_reconnect(self):
         """If write_value raises, the broker loop catches the exception and reconnects."""
         writer = _make_writer()
-        writer.write_value = AsyncMock(side_effect=RuntimeError("db offline"))
+        writer.write_value = MagicMock(side_effect=RuntimeError("db offline"))
         subscribers: list[asyncio.Queue] = []
         sleep_calls: list[int] = []
 
@@ -708,89 +699,6 @@ class TestRunBrokerExtras:
         kw = client_cls.call_args.kwargs
         assert "username" not in kw
         assert "password" not in kw
-
-
-# ── Tests: start_all with no_display ─────────────────────────────────────────
-
-class TestStartAllNoDisplay:
-    def test_no_display_plain_topic_added_to_broker_map(self):
-        """A plain no_display topic is included in the broker's topic_map."""
-        brokers = [BrokerConfig(id="b", name="B", host="localhost")]
-        nd = [NoDisplayTopicConfig(broker_id="b", topic="nd/1", decoder="plain")]
-        captured: dict[str, dict] = {}
-
-        async def fake_run_broker(broker, topic_map, writer, subscribers):
-            captured[broker.id] = topic_map
-
-        async def _run():
-            initial = len(_broker_tasks)
-            with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
-                start_all(brokers, [], _make_writer(), [], no_display=nd)
-            await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
-
-        asyncio.run(_run())
-        assert "nd/1" in captured["b"]
-        assert captured["b"]["nd/1"].decoder == "plain"
-
-    def test_no_display_json_topic_values_added_to_broker_map(self):
-        """A json no_display topic has its values accessible in topic_map."""
-        brokers = [BrokerConfig(id="b", name="B", host="localhost")]
-        nd = [NoDisplayTopicConfig(
-            broker_id="b", topic="nd/2", decoder="json",
-            values=[NoDisplayValueConfig(json_key="temperature", decimals=1)],
-        )]
-        captured: dict[str, dict] = {}
-
-        async def fake_run_broker(broker, topic_map, writer, subscribers):
-            captured[broker.id] = topic_map
-
-        async def _run():
-            initial = len(_broker_tasks)
-            with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
-                start_all(brokers, [], _make_writer(), [], no_display=nd)
-            await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
-
-        asyncio.run(_run())
-        assert "nd/2" in captured["b"]
-        topic_cfg = captured["b"]["nd/2"]
-        assert topic_cfg.decoder == "json"
-        assert any(v.json_key == "temperature" for v in topic_cfg.values)
-
-    def test_no_display_plain_topic_written_to_influx(self):
-        """A no_display topic converted to topic_map entry is written to InfluxDB by run_broker."""
-        writer = _make_writer()
-        topic_cfg = TopicConfig(broker_id="b", topic="nd/1", decoder="plain")
-        client = _client_mock([_mock_message("nd/1", b"42.0")])
-
-        async def _run():
-            with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
-                with pytest.raises(asyncio.CancelledError):
-                    await run_broker(_make_broker_cfg(), {"nd/1": topic_cfg}, writer, [])
-
-        with patch.object(_aiomqtt_mock, "Client", return_value=client):
-            asyncio.run(_run())
-
-        writer.write_value.assert_called_once()
-        args = writer.write_value.call_args.args
-        assert args[0] == "b"
-        assert args[1] == "nd/1"
-
-    def test_none_no_display_defaults_to_empty(self):
-        """start_all with no_display=None works without error."""
-        brokers = [BrokerConfig(id="b", name="B", host="localhost")]
-        captured: dict[str, dict] = {}
-
-        async def fake_run_broker(broker, topic_map, writer, subscribers):
-            captured[broker.id] = topic_map
-
-        async def _run():
-            initial = len(_broker_tasks)
-            with patch("mqtt_manager.run_broker", side_effect=fake_run_broker):
-                start_all(brokers, [], _make_writer(), [], no_display=None)
-            await asyncio.gather(*_broker_tasks[initial:], return_exceptions=True)
-
-        asyncio.run(_run())
-        assert captured["b"] == {}
 
 
 # ── Tests: _build_client_kwargs ───────────────────────────────────────────────

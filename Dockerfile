@@ -14,6 +14,10 @@ ARG VERSION=dev
 ENV BUILD_TIME=$BUILD_TIME
 ENV VERSION=$VERSION
 ENV CONFIG_PATH=/config/config.json
+ENV DATA_PATH=/data/mqtt-dashboard.db
+
+# SQLite history; mount a volume here to keep it across container rebuilds
+VOLUME /data
 
 EXPOSE 8080
 

@@ -1,3 +1,2 @@
 nicegui==4.2.0
 aiomqtt==2.5.1
-influxdb-client[async]==1.40.0

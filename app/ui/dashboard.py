@@ -1,14 +1,14 @@
 from __future__ import annotations
 
-import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from nicegui import ui
 
 from config import AppConfig, FontConfig, TabConfig
-from influx import InfluxWriter
+from store import SeriesKey, Store
 
 logger = logging.getLogger(__name__)
 
@@ -39,9 +39,18 @@ class SparklineEntry:
     decimals: int | None
 
 
-LabelMap = dict[tuple[str, str, str], SlotEntry]
-MinMaxLabelMap = dict[tuple[str, str, str], MinMaxEntry]
-SparklineLabelMap = dict[tuple[str, str, str], SparklineEntry]
+@dataclass(slots=True)
+class HistoryTarget:
+    """What a card shows — passed to the look-back view when a card is clicked."""
+    key: SeriesKey
+    label: str
+    unit: str | None
+    decimals: int | None
+
+
+LabelMap = dict[SeriesKey, SlotEntry]
+MinMaxLabelMap = dict[SeriesKey, MinMaxEntry]
+SparklineLabelMap = dict[SeriesKey, SparklineEntry]
 
 
 def _format(value: float | str, decimals: int | None) -> str:
@@ -70,9 +79,9 @@ def _apply_staleness(
         time_label.classes(add="text-grey-4", remove="text-negative")
 
 
-async def update_label(
+def update_label(
     label_map: LabelMap,
-    writer: InfluxWriter,
+    store: Store,
     broker_id: str,
     topic: str,
     slot_key: str,
@@ -82,7 +91,7 @@ async def update_label(
     if key not in label_map:
         return
     entry = label_map[key]
-    result = await writer.query_last(broker_id, topic, slot_key)
+    result = store.query_last(broker_id, topic, slot_key)
     logger.debug("update_label %s result=%s", key, result)
     if result is None:
         return
@@ -94,9 +103,9 @@ async def update_label(
     _apply_staleness(entry.value_label, entry.time_label, received_at, entry.stale_after, now)
 
 
-async def update_minmax_label(
+def update_minmax_label(
     minmax_label_map: MinMaxLabelMap,
-    writer: InfluxWriter,
+    store: Store,
     broker_id: str,
     topic: str,
     slot_key: str,
@@ -106,10 +115,8 @@ async def update_minmax_label(
     if key not in minmax_label_map:
         return
     entry = minmax_label_map[key]
-    result, (min_val, max_val, ago_val) = await asyncio.gather(
-        writer.query_last(broker_id, topic, slot_key),
-        writer.query_minmax(broker_id, topic, slot_key),
-    )
+    result = store.query_last(broker_id, topic, slot_key)
+    min_val, max_val, ago_val = store.query_minmax(broker_id, topic, slot_key, now)
     logger.debug("update_minmax_label %s result=%s minmax=(%s, %s, %s)", key, result, min_val, max_val, ago_val)
     if result is None:
         return
@@ -120,6 +127,24 @@ async def update_minmax_label(
     entry.ago_label.set_text(_format(ago_val, entry.decimals) if ago_val is not None else "—")
     entry.min_label.set_text(_format(min_val, entry.decimals) if min_val is not None else "—")
     entry.max_label.set_text(_format(max_val, entry.decimals) if max_val is not None else "—")
+
+
+def refresh_staleness(
+    label_map: LabelMap,
+    minmax_label_map: MinMaxLabelMap,
+    store: Store,
+    now: datetime,
+) -> None:
+    """Re-evaluate staleness of every value card.
+
+    Called periodically, so a sensor that goes silent turns grey even though
+    no message arrives to trigger an update.
+    """
+    for entries in (label_map, minmax_label_map):
+        for key, entry in entries.items():
+            result = store.query_last(*key)
+            if result is not None:
+                _apply_staleness(entry.value_label, entry.time_label, result[1], entry.stale_after, now)
 
 
 _SPARKLINE_GAP_MS = 3600 * 1000  # gaps wider than 1 h break the line
@@ -139,9 +164,9 @@ def _build_sparkline_data(
     return data
 
 
-async def update_sparkline_label(
+def update_sparkline_label(
     sparkline_map: SparklineLabelMap,
-    writer: InfluxWriter,
+    store: Store,
     broker_id: str,
     topic: str,
     slot_key: str,
@@ -151,12 +176,11 @@ async def update_sparkline_label(
     if key not in sparkline_map:
         return
     entry = sparkline_map[key]
-    points = await writer.query_sparkline(broker_id, topic, slot_key)
-    entry.chart.options["series"][0]["data"] = _build_sparkline_data(points)
-
     today_midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
     x_min = today_midnight - timedelta(days=2)
     x_max = today_midnight + timedelta(days=1)
+    points = store.query_sparkline(broker_id, topic, slot_key, x_min)
+    entry.chart.options["series"][0]["data"] = _build_sparkline_data(points)
     entry.chart.options["xAxis"]["min"] = int(x_min.timestamp() * 1000)
     entry.chart.options["xAxis"]["max"] = int(x_max.timestamp() * 1000)
 
@@ -171,7 +195,11 @@ def slots_for_topic(
     return [slot_key for (bid, t, slot_key) in label_map if bid == broker_id and t == topic]
 
 
-def build_dashboard(config: AppConfig) -> tuple[LabelMap, MinMaxLabelMap, SparklineLabelMap]:
+def build_dashboard(
+    config: AppConfig,
+    on_history: Callable[[HistoryTarget], None] | None = None,
+) -> tuple[LabelMap, MinMaxLabelMap, SparklineLabelMap]:
+    """Build the page. Clicking a card calls on_history with what the card shows."""
     label_map: LabelMap = {}
     minmax_label_map: MinMaxLabelMap = {}
     sparkline_map: SparklineLabelMap = {}
@@ -195,49 +223,42 @@ def build_dashboard(config: AppConfig) -> tuple[LabelMap, MinMaxLabelMap, Sparkl
                         ui.label(area.name).classes("text-weight-medium text-grey-8 q-mb-none q-mt-md").style(f"font-size: {f.area}px")
                         with ui.element("div").classes("flex flex-wrap gap-4 w-full"):
                             for topic_cfg in area.topics:
-                                if topic_cfg.decoder == "json":
-                                    for val in topic_cfg.values:
-                                        key = (topic_cfg.broker_id, topic_cfg.topic, val.json_key)
-                                        label_text = val.label
-                                        unit = val.unit
-                                        stale_after = val.stale_after
-                                        decimals = val.decimals
-                                        for card_type in val.card:
-                                            if card_type == "basic":
-                                                value_label, time_label = _build_basic_card(label_text, unit, f)
-                                                label_map[key] = SlotEntry(value_label, time_label, stale_after, decimals)
-                                            elif card_type == "minmax":
-                                                labels = _build_minmax_card(label_text, unit, f)
-                                                minmax_label_map[key] = MinMaxEntry(*labels, stale_after, decimals)
-                                            elif card_type == "sparkline":
-                                                chart = _build_sparkline_card(label_text, unit, f)
-                                                sparkline_map[key] = SparklineEntry(chart, stale_after, decimals)
-                                else:
-                                    key = (topic_cfg.broker_id, topic_cfg.topic, "plain")
-                                    label_text = topic_cfg.label
-                                    unit = topic_cfg.unit
-                                    stale_after = topic_cfg.stale_after
-                                    decimals = topic_cfg.decimals
-                                    for card_type in topic_cfg.card:
+                                # A JSON topic shows one slot per value, a plain topic a single slot.
+                                slots = topic_cfg.values if topic_cfg.decoder == "json" else [topic_cfg]
+                                for slot in slots:
+                                    json_key = slot.json_key if topic_cfg.decoder == "json" else "plain"
+                                    key = (topic_cfg.broker_id, topic_cfg.topic, json_key)
+                                    on_click = None
+                                    if on_history is not None:
+                                        target = HistoryTarget(key, slot.label, slot.unit, slot.decimals)
+                                        on_click = lambda target=target: on_history(target)
+                                    for card_type in slot.card:
                                         if card_type == "basic":
-                                            value_label, time_label = _build_basic_card(label_text, unit, f)
-                                            label_map[key] = SlotEntry(value_label, time_label, stale_after, decimals)
+                                            value_label, time_label = _build_basic_card(slot.label, slot.unit, f, on_click)
+                                            label_map[key] = SlotEntry(value_label, time_label, slot.stale_after, slot.decimals)
                                         elif card_type == "minmax":
-                                            labels = _build_minmax_card(label_text, unit, f)
-                                            minmax_label_map[key] = MinMaxEntry(*labels, stale_after, decimals)
+                                            labels = _build_minmax_card(slot.label, slot.unit, f, on_click)
+                                            minmax_label_map[key] = MinMaxEntry(*labels, slot.stale_after, slot.decimals)
                                         elif card_type == "sparkline":
-                                            chart = _build_sparkline_card(label_text, unit, f)
-                                            sparkline_map[key] = SparklineEntry(chart, stale_after, decimals)
+                                            chart = _build_sparkline_card(slot.label, slot.unit, f, on_click)
+                                            sparkline_map[key] = SparklineEntry(chart, slot.stale_after, slot.decimals)
 
     return label_map, minmax_label_map, sparkline_map
+
+
+def _make_clickable(card: ui.card, on_click: Callable[[], None] | None) -> None:
+    if on_click is not None:
+        card.classes("cursor-pointer").on("click", on_click)
 
 
 def _build_basic_card(
     label_text: str,
     unit: str | None,
     f: FontConfig,
+    on_click: Callable[[], None] | None = None,
 ) -> tuple[ui.label, ui.label]:
-    with ui.card().classes("bg-white items-center").style("min-width: 160px; flex: 1 1 160px"):
+    with ui.card().classes("bg-white items-center").style("min-width: 160px; flex: 1 1 160px") as card:
+        _make_clickable(card, on_click)
         ui.label(label_text).classes("text-grey-6 q-mb-xs").style(f"font-size: {f.label}px")
         with ui.row().classes("items-baseline gap-1 justify-center"):
             value_label = ui.label("—").classes("text-weight-bold text-grey-9").style(f"font-size: {f.value}px")
@@ -250,9 +271,11 @@ def _build_minmax_card(
     label_text: str,
     unit: str | None,
     f: FontConfig,
+    on_click: Callable[[], None] | None = None,
 ) -> tuple[ui.label, ui.label, ui.label, ui.label, ui.label]:
     """Build the minmax card layout and return (value_label, time_label, ago_label, min_label, max_label)."""
-    with ui.card().classes("bg-white").style("min-width: 220px; flex: 1 1 220px"):
+    with ui.card().classes("bg-white").style("min-width: 220px; flex: 1 1 220px") as card:
+        _make_clickable(card, on_click)
         ui.label(label_text).classes("text-grey-6 q-mb-xs").style(f"font-size: {f.label}px")
         with ui.row().classes("w-full items-center gap-0"):
             with ui.column().classes("items-center flex-1"):
@@ -278,8 +301,10 @@ def _build_sparkline_card(
     label_text: str,
     unit: str | None,
     f: FontConfig,
+    on_click: Callable[[], None] | None = None,
 ) -> ui.echart:
-    with ui.card().classes("bg-white").style("min-width: 320px; flex: 1 1 320px"):
+    with ui.card().classes("bg-white").style("min-width: 320px; flex: 1 1 320px") as card:
+        _make_clickable(card, on_click)
         ui.label(label_text).classes("text-grey-6 q-mb-xs").style(f"font-size: {f.label}px")
         chart = ui.echart({
             "animation": False,

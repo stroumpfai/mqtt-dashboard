@@ -1,7 +1,7 @@
 # MQTT Dashboard
 
 ## Project Overview
-A small Python web application that displays live MQTT topic values from multiple brokers in a browser UI. Runs in a single Docker container.
+A small Python web application that displays live MQTT topic values from multiple brokers in a browser UI, with up to 12 months of look-back. Runs in a single Docker container.
 
 ## Goals
 1. Display MQTT topics in a web interface
@@ -11,45 +11,55 @@ A small Python web application that displays live MQTT topic values from multipl
 ## Tech Stack
 - **NiceGUI** — Python UI framework (built on Vue/Quasar, WebSockets built-in)
 - **aiomqtt** — async MQTT client, one task per broker
+- **sqlite3** (stdlib) — persistence, no external database
 - **python:3.12-alpine** — base image for minimal footprint
 
 ## Architecture
 
 ```
 app/
-├── main.py            # Entry point: load config, register startup, build UI, ui.run()
-├── config.py          # Dataclasses + JSON loader (AppConfig, BrokerConfig, AreaConfig, TopicConfig)
-├── mqtt_manager.py    # Async per-broker MQTT clients, writes to shared message store
+├── main.py            # Entry point: load config, open store, register startup, build UI, ui.run()
+├── config.py          # Dataclasses + JSON loader (AppConfig, BrokerConfig, TabConfig, AreaConfig, TopicConfig, ValueConfig)
+├── decoders.py        # Payload decoders: "plain" and "json" (dot-notation key)
+├── mqtt_manager.py    # Async per-broker MQTT clients, write to the store, notify browser clients
+├── store.py           # Store: in-memory live state + SQLite persistence and hourly rollups
 └── ui/
-    └── dashboard.py   # NiceGUI layout: tabs per broker, cards per area, topic rows
+    ├── dashboard.py   # NiceGUI layout: tabs, areas, cards (basic / minmax / sparkline)
+    └── history.py     # Look-back dialog opened by clicking a card
 config/
 └── example.json       # Example config
+tests/                 # pytest; NiceGUI and aiomqtt are mocked
 ```
 
 ## Key Design Decisions
 - **UI is built inside `@ui.page("/")`** — NiceGUI requires this; building UI at module level triggers "script mode" which forbids `app.on_startup`
-- **`app.on_startup` at module level** — starts one `asyncio.Task` per broker
-- **Store-based updates** — MQTT messages write to a shared `dict[(broker_id, topic)] = (payload, datetime)`. Each browser client polls it via `ui.timer(1.0, refresh)` rather than using a push callback. This avoids label_map sharing issues across clients
+- **`app.on_startup` at module level** — opens the store and starts one `asyncio.Task` per broker
+- **A series is `(broker_id, topic, json_key)`** — `json_key` is `"plain"` for non-JSON topics
+- **Normal view reads memory only** — `Store` keeps the latest value and a 4-day window of points per series in RAM; latest value, 24 h min/max, "24 h ago" and the 72 h sparkline never touch SQLite
+- **Push updates** — on each MQTT message, `mqtt_manager` puts `(broker_id, topic)` on a bounded queue per browser client; the client's `_watch` task refreshes the matching cards from the store
+- **Write-behind persistence** — writes are queued and flushed to SQLite in one transaction every 5 s (`_persist_loop` in `main.py`); a crash loses at most those seconds. `Store.open()` reloads the in-memory state after a restart
+- **Two SQLite tiers** — `raw` (every numeric point, 4 days) and `hourly` (min, max, sum, count per UTC hour, 400 days). String values keep only their latest value
+- **Days are derived at query time** — `Store.daily_stats()` groups the UTC hourly rollups into local calendar days, so DST and timezone are not baked into stored data. The daily average is the mean of the hourly means
+- **Look-back** — `HistoryDialog` shows daily min / max plus either the daily average or the value at a chosen hour over 1, 3, 6 or 12 months, and the min / max / average of one chosen date
 - **Reconnect loop** — each broker task reconnects automatically after 5s on connection loss
 
 ## Configuration
 Config is a JSON file. Path set via `CONFIG_PATH` env var, default `/config/config.json`.
+The SQLite file path is set via `DATA_PATH`, default `/data/mqtt-dashboard.db`.
 
 ```json
 {
   "brokers": [
+    { "id": "home", "name": "Home Automation", "host": "192.168.1.10", "port": 1883, "username": null, "password": null }
+  ],
+  "tabs": [
     {
-      "id": "home",
-      "name": "Home Automation",
-      "host": "192.168.1.10",
-      "port": 1883,
-      "username": null,
-      "password": null,
+      "name": "Home",
       "areas": [
         {
           "name": "Living Room",
           "topics": [
-            { "topic": "home/living/temperature", "label": "Temperature", "unit": "°C" }
+            { "broker_id": "home", "topic": "home/living/temperature", "label": "Temperature", "unit": "°C", "card": ["minmax", "sparkline"] }
           ]
         }
       ]
@@ -61,6 +71,8 @@ Config is a JSON file. Path set via `CONFIG_PATH` env var, default `/config/conf
 - `port` defaults to `1883`
 - `username` / `password` are optional (null if not needed)
 - `unit` on topics is optional
+- `card` is one of or a list of `basic` (default), `minmax`, `sparkline`
+- See `config/example.json` for JSON topics, `stale_after`, `decimals` and `ui` settings
 
 ## Running
 
@@ -70,10 +82,10 @@ docker compose up --build
 # Open http://localhost:8080
 ```
 
-Config is volume-mounted read-only into the container at `/config/`.
+Config is volume-mounted read-only into the container at `/config/`. The SQLite file lives in a writable volume mounted at `/data/`.
 
 ## Image Size
-- Current: ~153MB unpacked (`docker images` shows ~208MB) — NiceGUI 4.2 + aiomqtt + influxdb-client on python:3.12-alpine
+- Current: `docker images` shows ~192MB — NiceGUI 4.2 + aiomqtt on python:3.12-alpine
 - The `pip install` layer is the bulk; NiceGUI itself is ~27MB, and `uvicorn[standard]` (required by NiceGUI) brings uvloop, httptools, watchfiles
 - Dependencies are installed with `--no-compile`: saves ~39MB of `.pyc` at the cost of ~1.4s slower cold start
 - pip in the image comes from the base layer, so uninstalling it would not shrink the image

@@ -51,17 +51,6 @@
       ]
     }
   ],
-  "no_display": [
-    { "broker_id": "mosquitto-test", "topic": "test/raw_humidity" },
-    {
-      "broker_id": "mosquitto-test",
-      "topic": "test/env",
-      "decoder": "json",
-      "values": [
-        { "json_key": "pressure", "decimals": 1 }
-      ]
-    }
-  ],
   "ui": {
     "title": "MQTT Dashboard",
     "fonts": {

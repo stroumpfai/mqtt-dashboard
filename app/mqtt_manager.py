@@ -10,15 +10,15 @@ import aiomqtt
 
 from dataclasses import replace
 
-from config import BrokerConfig, TopicConfig, TabConfig, ValueConfig, NoDisplayTopicConfig
+from config import BrokerConfig, TopicConfig, TabConfig
 from decoders import decode
-from influx import InfluxWriter
+from store import Store
 
 
 logger = logging.getLogger(__name__)
 
-# Cap string field values written to InfluxDB — a hostile or misconfigured
-# publisher must not be able to bloat the database with huge payloads.
+# Cap stored string values — a hostile or misconfigured publisher must not
+# be able to bloat memory and the database with huge payloads.
 MAX_STRING_VALUE_LEN = 256
 
 
@@ -119,35 +119,35 @@ async def _disconnect(client: aiomqtt.Client) -> None:
         pass
 
 
-async def _process_plain(
-    broker_id: str, topic_str: str, payload: str, writer: InfluxWriter,
+def _process_plain(
+    broker_id: str, topic_str: str, payload: str, store: Store,
 ) -> None:
     value_str = decode(payload, "plain", "plain")
     float_val, is_non_finite = _classify(value_str)
     if float_val is not None:
         logger.debug("WRITE [%s] %s plain=%s", broker_id, topic_str, float_val)
-        await writer.write_value(broker_id, topic_str, "plain", float_val, datetime.now(timezone.utc))
+        store.write_value(broker_id, topic_str, "plain", float_val, datetime.now(timezone.utc))
     elif not is_non_finite:
         value_str = value_str[:MAX_STRING_VALUE_LEN]
         logger.debug("WRITE_STR [%s] %s plain=%r", broker_id, topic_str, value_str)
-        await writer.write_string_value(broker_id, topic_str, "plain", value_str, datetime.now(timezone.utc))
+        store.write_string_value(broker_id, topic_str, "plain", value_str, datetime.now(timezone.utc))
     else:
         logger.debug("SKIP [%s] %s — non-finite: %r", broker_id, topic_str, value_str)
 
 
-async def _process_json(
-    broker_id: str, topic_str: str, payload: str, topic_cfg: TopicConfig, writer: InfluxWriter,
+def _process_json(
+    broker_id: str, topic_str: str, payload: str, topic_cfg: TopicConfig, store: Store,
 ) -> None:
     for val in topic_cfg.values:
         value_str = decode(payload, "json", val.json_key)
         float_val, is_non_finite = _classify(value_str)
         if float_val is not None:
             logger.debug("WRITE [%s] %s %s=%s", broker_id, topic_str, val.json_key, float_val)
-            await writer.write_value(broker_id, topic_str, val.json_key, float_val, datetime.now(timezone.utc))
+            store.write_value(broker_id, topic_str, val.json_key, float_val, datetime.now(timezone.utc))
         elif not is_non_finite and value_str and value_str != "?":
             value_str = value_str[:MAX_STRING_VALUE_LEN]
             logger.debug("WRITE_STR [%s] %s %s=%r", broker_id, topic_str, val.json_key, value_str)
-            await writer.write_string_value(broker_id, topic_str, val.json_key, value_str, datetime.now(timezone.utc))
+            store.write_string_value(broker_id, topic_str, val.json_key, value_str, datetime.now(timezone.utc))
         else:
             logger.debug("SKIP [%s] %s key=%r — not storable: %r", broker_id, topic_str, val.json_key, value_str)
 
@@ -173,7 +173,7 @@ async def _run_message_loop(
     broker: BrokerConfig,
     topic_map: dict[str, TopicConfig],
     client: aiomqtt.Client,
-    writer: InfluxWriter,
+    store: Store,
     subscribers: list[asyncio.Queue[tuple[str, str]]],
 ) -> None:
     for topic in topic_map:
@@ -194,9 +194,9 @@ async def _run_message_loop(
             continue
 
         if topic_cfg.decoder == "plain":
-            await _process_plain(broker.id, topic_str, payload, writer)
+            _process_plain(broker.id, topic_str, payload, store)
         elif topic_cfg.decoder == "json":
-            await _process_json(broker.id, topic_str, payload, topic_cfg, writer)
+            _process_json(broker.id, topic_str, payload, topic_cfg, store)
 
         for q in subscribers:
             _notify(q, (broker.id, topic_str))
@@ -205,7 +205,7 @@ async def _run_message_loop(
 async def run_broker(
     broker: BrokerConfig,
     topic_map: dict[str, TopicConfig],
-    writer: InfluxWriter,
+    store: Store,
     subscribers: list[asyncio.Queue[tuple[str, str]]],
 ) -> None:
     if not topic_map:
@@ -223,7 +223,7 @@ async def run_broker(
 
         logger.info("Connected to broker '%s' (%s:%d)", broker.name, broker.host, broker.port)
         try:
-            await _run_message_loop(broker, topic_map, client, writer, subscribers)
+            await _run_message_loop(broker, topic_map, client, store, subscribers)
         except aiomqtt.MqttError as e:
             logger.warning("Broker '%s' connection error: %s — reconnecting in %ds", broker.name, e, reconnect_interval)
         except Exception:
@@ -273,7 +273,6 @@ def _merge_topic(
 def _build_broker_topic_maps(
     brokers: list[BrokerConfig],
     tabs: list[TabConfig],
-    no_display: list[NoDisplayTopicConfig] | None,
 ) -> dict[str, dict[str, TopicConfig]]:
     broker_topic_maps: dict[str, dict[str, TopicConfig]] = {b.id: {} for b in brokers}
     for tab in tabs:
@@ -281,28 +280,19 @@ def _build_broker_topic_maps(
             for topic in area.topics:
                 _merge_topic(broker_topic_maps, topic, tab.name)
 
-    for nd in (no_display or []):
-        broker_topic_maps[nd.broker_id][nd.topic] = TopicConfig(
-            broker_id=nd.broker_id,
-            topic=nd.topic,
-            decoder=nd.decoder,
-            values=[ValueConfig(json_key=v.json_key, label="", decimals=v.decimals) for v in nd.values],
-        )
-
     return broker_topic_maps
 
 
 def start_all(
     brokers: list[BrokerConfig],
     tabs: list[TabConfig],
-    writer: InfluxWriter,
+    store: Store,
     subscribers: list[asyncio.Queue[tuple[str, str]]],
-    no_display: list[NoDisplayTopicConfig] | None = None,
 ) -> None:
-    broker_topic_maps = _build_broker_topic_maps(brokers, tabs, no_display)
+    broker_topic_maps = _build_broker_topic_maps(brokers, tabs)
     for broker in brokers:
         task = asyncio.create_task(
-            run_broker(broker, broker_topic_maps[broker.id], writer, subscribers),
+            run_broker(broker, broker_topic_maps[broker.id], store, subscribers),
             name=f"mqtt-{broker.id}",
         )
         _broker_tasks.append(task)

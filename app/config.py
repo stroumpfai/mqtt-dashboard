@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field
+
+logger = logging.getLogger(__name__)
 
 @dataclass
 class ValueConfig:
@@ -24,20 +27,6 @@ class TopicConfig:
     values: list[ValueConfig] = field(default_factory=list)
     decimals: int | None = None     # decimal places to round float values to
     card: list[str] = field(default_factory=lambda: ["basic"])  # card types
-
-
-@dataclass
-class NoDisplayValueConfig:
-    json_key: str
-    decimals: int | None = None
-
-
-@dataclass
-class NoDisplayTopicConfig:
-    broker_id: str
-    topic: str
-    decoder: str = "plain"
-    values: list[NoDisplayValueConfig] = field(default_factory=list)
 
 
 @dataclass
@@ -85,7 +74,6 @@ _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 class AppConfig:
     brokers: list[BrokerConfig] = field(default_factory=list)
     tabs: list[TabConfig] = field(default_factory=list)
-    no_display: list[NoDisplayTopicConfig] = field(default_factory=list)
     fonts: FontConfig = field(default_factory=FontConfig)
     title: str = DEFAULT_TITLE
     log_level: str = "INFO"
@@ -192,38 +180,6 @@ def _parse_topics(raw_topics: list, ctx_prefix: str) -> list[TopicConfig]:
     return topics
 
 
-def _parse_no_display_topics(raw: list, ctx: str) -> list[NoDisplayTopicConfig]:
-    topics = []
-    for t in raw:
-        t_ctx = f"{ctx} / topic {t.get('topic', '?')!r} (broker_id={t.get('broker_id', '?')!r})"
-        broker_id = _require_str(t.get("broker_id"), "broker_id", t_ctx)
-        topic_str = _require_str(t.get("topic"), "topic", t_ctx)
-        decoder = t.get("decoder", "plain")
-        _check_enum(decoder, _VALID_DECODERS, "decoder", t_ctx)
-
-        values = []
-        for v in t.get("values", []):
-            v_ctx = f"{t_ctx} / value {v.get('json_key', '?')!r}"
-            _require_str(v.get("json_key"), "json_key", v_ctx)
-            if v.get("decimals") is not None:
-                _check_non_negative_int(v["decimals"], "decimals", v_ctx)
-            values.append(NoDisplayValueConfig(json_key=v["json_key"], decimals=v.get("decimals")))
-
-        if decoder == "json" and not values:
-            raise ValueError(
-                f"'decoder' is 'json' but 'values' is empty in {t_ctx}. "
-                f"Provide at least one entry in 'values', or use decoder 'plain'."
-            )
-
-        topics.append(NoDisplayTopicConfig(
-            broker_id=broker_id,
-            topic=topic_str,
-            decoder=decoder,
-            values=values,
-        ))
-    return topics
-
-
 def _parse_broker(b: dict) -> BrokerConfig:
     b_ctx = f"broker {b.get('id', '?')!r}"
     _require_str(b.get("id"), "id", b_ctx)
@@ -272,7 +228,6 @@ def _parse_tabs_section(raw_tabs: list) -> list[TabConfig]:
 
 def _validate_topic_broker_ids(
     tabs: list[TabConfig],
-    no_display: list[NoDisplayTopicConfig],
     known_broker_ids: set[str],
 ) -> None:
     for tab in tabs:
@@ -283,32 +238,6 @@ def _validate_topic_broker_ids(
                         f"Unknown broker_id {topic.broker_id!r} in tab {tab.name!r} / area {area.name!r} "
                         f"/ topic {topic.topic!r}. Known ids: {sorted(known_broker_ids)}"
                     )
-    for nd in no_display:
-        if nd.broker_id not in known_broker_ids:
-            raise ValueError(
-                f"Unknown broker_id {nd.broker_id!r} in no_display topic {nd.topic!r}. "
-                f"Known ids: {sorted(known_broker_ids)}"
-            )
-
-
-def _validate_no_display(
-    no_display: list[NoDisplayTopicConfig],
-    tabs_keys: set[tuple[str, str]],
-) -> None:
-    seen: set[tuple[str, str]] = set()
-    for nd in no_display:
-        key = (nd.broker_id, nd.topic)
-        if key in seen:
-            raise ValueError(
-                f"Duplicate (broker_id, topic) in no_display: {nd.broker_id!r} / {nd.topic!r}"
-            )
-        seen.add(key)
-    for nd in no_display:
-        key = (nd.broker_id, nd.topic)
-        if key in tabs_keys:
-            raise ValueError(
-                f"(broker_id, topic) {nd.broker_id!r} / {nd.topic!r} appears in both tabs and no_display"
-            )
 
 
 def _parse_ui_section(data: dict) -> tuple[FontConfig, str]:
@@ -339,20 +268,15 @@ def load_config(path: str) -> AppConfig:
     _check_unique_broker_ids(brokers)
 
     tabs = _parse_tabs_section(data.get("tabs", []))
-    no_display = _parse_no_display_topics(data.get("no_display", []), "no_display")
+    if "no_display" in data:
+        logger.warning("Config key 'no_display' is no longer supported and is ignored")
 
     known_broker_ids = {b.id for b in brokers}
-    _validate_topic_broker_ids(tabs, no_display, known_broker_ids)
-
-    tabs_keys: set[tuple[str, str]] = {
-        (topic.broker_id, topic.topic)
-        for tab in tabs for area in tab.areas for topic in area.topics
-    }
-    _validate_no_display(no_display, tabs_keys)
+    _validate_topic_broker_ids(tabs, known_broker_ids)
 
     fonts, title = _parse_ui_section(data)
 
     raw_log_level = data.get("log_level", "INFO").upper()
     _check_enum(raw_log_level, _VALID_LOG_LEVELS, "log_level", "root")
 
-    return AppConfig(brokers=brokers, tabs=tabs, no_display=no_display, fonts=fonts, title=title, log_level=raw_log_level)
+    return AppConfig(brokers=brokers, tabs=tabs, fonts=fonts, title=title, log_level=raw_log_level)

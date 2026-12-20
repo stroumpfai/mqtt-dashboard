@@ -467,115 +467,12 @@ class TestValidationBrokerId:
             load_config(path)
 
 
-def _nd_topic(**overrides):
-    base = {"broker_id": "b", "topic": "nd/1"}
-    return {**base, **overrides}
-
-
-def _cfg_with_nd_topic(**nd_overrides):
-    return {
-        "brokers": [_broker()],
-        "no_display": [_nd_topic(**nd_overrides)],
-    }
-
-
-class TestNoDisplay:
-    def test_absent_no_display_key_defaults_to_empty(self):
-        path = _write_config({"brokers": [_broker()]})
-        cfg = load_config(path)
-        assert cfg.no_display == []
-
-    def test_empty_no_display_list_accepted(self):
-        path = _write_config({"brokers": [_broker()], "no_display": []})
-        cfg = load_config(path)
-        assert cfg.no_display == []
-
-    def test_valid_plain_entry_parsed(self):
-        path = _write_config(_cfg_with_nd_topic())
-        cfg = load_config(path)
-        assert len(cfg.no_display) == 1
-        nd = cfg.no_display[0]
-        assert nd.broker_id == "b"
-        assert nd.topic == "nd/1"
-        assert nd.decoder == "plain"
-        assert nd.values == []
-
-    def test_valid_json_entry_parsed(self):
-        path = _write_config(_cfg_with_nd_topic(
-            decoder="json",
-            values=[{"json_key": "temperature", "decimals": 1}],
-        ))
-        cfg = load_config(path)
-        nd = cfg.no_display[0]
-        assert nd.decoder == "json"
-        assert len(nd.values) == 1
-        assert nd.values[0].json_key == "temperature"
-        assert nd.values[0].decimals == 1
-
-    def test_decimals_zero_accepted(self):
-        path = _write_config(_cfg_with_nd_topic(
-            decoder="json",
-            values=[{"json_key": "v", "decimals": 0}],
-        ))
-        cfg = load_config(path)
-        assert cfg.no_display[0].values[0].decimals == 0
-
-    def test_missing_broker_id_raises(self):
-        path = _write_config({"brokers": [_broker()], "no_display": [{"topic": "nd/1"}]})
-        with pytest.raises(ValueError, match="'broker_id'"):
-            load_config(path)
-
-    def test_missing_topic_raises(self):
-        path = _write_config({"brokers": [_broker()], "no_display": [{"broker_id": "b"}]})
-        with pytest.raises(ValueError, match="'topic'"):
-            load_config(path)
-
-    def test_unknown_broker_id_raises(self):
-        path = _write_config(_cfg_with_nd_topic(broker_id="ghost"))
-        with pytest.raises(ValueError, match="ghost"):
-            load_config(path)
-
-    def test_duplicate_broker_topic_pair_raises(self):
+class TestNoDisplayRemoved:
+    def test_legacy_no_display_key_is_ignored(self):
+        """Configs written for the InfluxDB era still load; the key has no effect."""
         path = _write_config({
             "brokers": [_broker()],
-            "no_display": [_nd_topic(), _nd_topic()],
+            "no_display": [{"broker_id": "b", "topic": "nd/1"}],
         })
-        with pytest.raises(ValueError, match="Duplicate"):
-            load_config(path)
-
-    def test_overlap_with_tabs_raises(self):
-        path = _write_config({
-            "brokers": [_broker()],
-            "tabs": [{"name": "T", "areas": [{"name": "A", "topics": [
-                {"broker_id": "b", "topic": "nd/1", "label": "L"},
-            ]}]}],
-            "no_display": [_nd_topic()],
-        })
-        with pytest.raises(ValueError, match="both tabs and no_display"):
-            load_config(path)
-
-    def test_invalid_decoder_raises(self):
-        path = _write_config(_cfg_with_nd_topic(decoder="xml"))
-        with pytest.raises(ValueError, match="'decoder'"):
-            load_config(path)
-
-    def test_json_decoder_without_values_raises(self):
-        path = _write_config(_cfg_with_nd_topic(decoder="json", values=[]))
-        with pytest.raises(ValueError, match="'values' is empty"):
-            load_config(path)
-
-    def test_missing_json_key_in_value_raises(self):
-        path = _write_config(_cfg_with_nd_topic(
-            decoder="json",
-            values=[{"decimals": 1}],
-        ))
-        with pytest.raises(ValueError, match="'json_key'"):
-            load_config(path)
-
-    def test_negative_decimals_raises(self):
-        path = _write_config(_cfg_with_nd_topic(
-            decoder="json",
-            values=[{"json_key": "v", "decimals": -1}],
-        ))
-        with pytest.raises(ValueError, match="decimals"):
-            load_config(path)
+        cfg = load_config(path)
+        assert not hasattr(cfg, "no_display")

@@ -85,8 +85,10 @@ docker compose up --build
 Config is volume-mounted read-only into the container at `/config/`. The SQLite file lives in a writable volume mounted at `/data/`.
 
 ## Image Size
-- Current: `docker images` shows ~192MB — NiceGUI 4.2 + aiomqtt on python:3.12-alpine
-- The `pip install` layer is the bulk; NiceGUI itself is ~27MB, and `uvicorn[standard]` (required by NiceGUI) brings uvloop, httptools, watchfiles
+- Current: `docker images` shows ~140MB — NiceGUI 4.2 + aiomqtt on python:3.12-alpine
 - Dependencies are installed with `--no-compile`: saves ~39MB of `.pyc` at the cost of ~1.4s slower cold start
-- pip in the image comes from the base layer, so uninstalling it would not shrink the image
+- The Dockerfile removes what NiceGUI installs but the app never uses (~50MB): `uvloop`, `watchfiles`, `httptools`, `Pygments`, `docutils`, `PyYAML`, and the browser bundles of all NiceGUI elements except echart. `pip check` therefore reports missing `docutils` and `pygments`; that is expected
+- Before using `ui.markdown`, `ui.code`, `ui.restructured_text`, `ui.plotly`, `ui.mermaid`, `ui.codemirror`, `ui.aggrid`, `ui.json_editor`, `ui.scene`, `ui.xterm` or `ui.leaflet`, take the matching entry out of that removal list
+- After a NiceGUI upgrade, start the container and load the page once: a removed package that became a startup import fails at boot
+- pip and other base-image tooling (~16MB) come from the base layer; removing them only helps with a flattened single-layer image, which was rejected because the image is pushed to a registry
 - Alpine was chosen over `python:3.12-slim` to minimize base image size

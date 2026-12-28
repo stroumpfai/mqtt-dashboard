@@ -129,6 +129,14 @@ def lone_points(line: list[float | None]) -> list[float | None]:
     ]
 
 
+def replacement_marks(replaced_on: list[date], first_day: date, last_day: date) -> list[dict]:
+    """Return the chart marks for the days a sensor was replaced: thin vertical lines."""
+    return [
+        {"xAxis": day.strftime(DAY_FORMAT), "lineStyle": {"color": "#999", "type": "dashed", "width": 1}}
+        for day in replaced_on if first_day <= day <= last_day
+    ]
+
+
 def tooltip_formatter(unit: str | None, decimals: int | None) -> str:
     """Return the JavaScript tooltip formatter: the day, then max, line and min."""
     number = "String(v)" if decimals is None else f"v.toFixed({decimals})"
@@ -293,6 +301,8 @@ class HistoryDialog:
         series = options["series"]
         series[_LINE]["data"] = line
         series[_LINE]["name"] = "average" if mode == AVERAGE else f"at {mode:02d}:00"
+        marks = replacement_marks(self._store.replacement_days(*self._target.key), first_day, last_day)
+        series[_LINE]["markLine"] = {**CHART_ZERO_LINE, "data": [*CHART_ZERO_LINE["data"], *marks]}
         series[_BAND_BASE]["data"] = mins
         series[_BAND]["data"] = band_data(mins, maxs)
         series[_LONE]["data"] = lone_points(line)

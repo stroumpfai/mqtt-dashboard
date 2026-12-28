@@ -139,12 +139,14 @@ def refresh_staleness(
     """Re-evaluate staleness of every value card.
 
     Called periodically, so a sensor that goes silent turns grey even though
-    no message arrives to trigger an update.
+    no message arrives to trigger an update. The value is set again too: the
+    mean of a series changes when one of its sensors goes silent.
     """
     for entries in (label_map, minmax_label_map):
         for key, entry in entries.items():
             result = store.query_last(*key)
             if result is not None:
+                entry.value_label.set_text(_format(result[0], entry.decimals))
                 _apply_staleness(entry.value_label, entry.time_label, result[1], entry.stale_after, now)
 
 

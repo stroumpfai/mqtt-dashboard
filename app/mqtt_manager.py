@@ -4,13 +4,14 @@ import asyncio
 import logging
 import math
 import ssl
+import time
 from datetime import datetime, timezone
 
 import aiomqtt
 
 from dataclasses import replace
 
-from config import BrokerConfig, TopicConfig, TabConfig
+from config import BrokerConfig, SeriesConfig, TopicConfig, TabConfig, ValueConfig
 from decoders import decode
 from store import Store
 
@@ -270,6 +271,24 @@ def _merge_topic(
             )
 
 
+def _source_topics(series: SeriesConfig) -> list[TopicConfig]:
+    """The topics to subscribe for a series.
+
+    Replaced sensors are left out: a retained message would otherwise be
+    recorded as a fresh value at each reconnect.
+    """
+    now_ts = time.time()
+    return [
+        TopicConfig(
+            broker_id=source.broker_id,
+            topic=source.topic,
+            decoder=source.decoder,
+            values=[ValueConfig(json_key=source.json_key, label="")] if source.json_key else [],
+        )
+        for source in series.sources if not source.ended(now_ts)
+    ]
+
+
 def _build_broker_topic_maps(
     brokers: list[BrokerConfig],
     tabs: list[TabConfig],
@@ -277,8 +296,9 @@ def _build_broker_topic_maps(
     broker_topic_maps: dict[str, dict[str, TopicConfig]] = {b.id: {} for b in brokers}
     for tab in tabs:
         for area in tab.areas:
-            for topic in area.topics:
-                _merge_topic(broker_topic_maps, topic, tab.name)
+            for card in area.topics:
+                for topic in _source_topics(card.series) if card.series else [card]:
+                    _merge_topic(broker_topic_maps, topic, tab.name)
 
     return broker_topic_maps
 

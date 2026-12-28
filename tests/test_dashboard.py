@@ -641,3 +641,9 @@ class TestApplyStalenessEdgeCases:
         update_label({KEY: entry}, writer, "b", "t", "plain", now=now)
         assert "text-grey-4" not in vl._classes
         assert "text-negative" not in tl._classes
+
+    def test_refresh_updates_the_value(self):
+        # The mean of a series changes when one of its sensors goes silent.
+        vl, tl, entry = _basic_entry(stale_after=60)
+        refresh_staleness({KEY: entry}, {}, _make_writer(last=(22.0, T0)), T0)
+        assert vl.text == "22"

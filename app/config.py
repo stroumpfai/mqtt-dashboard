@@ -2,9 +2,54 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass, field
+from datetime import datetime
 
 logger = logging.getLogger(__name__)
+
+# A card that shows a series gets the key (SERIES_BROKER_ID, series id, "plain").
+# It cannot clash with a real topic, because broker ids must not be empty.
+SERIES_BROKER_ID = ""
+
+
+@dataclass
+class SourceConfig:
+    """One sensor of a series."""
+    broker_id: str
+    topic: str
+    json_key: str | None = None  # None for a plain payload
+    replaced: bool = False       # sensor is gone: show its history, do not subscribe
+    start: float | None = None   # "from" as a timestamp, inclusive, on a full hour
+    until: float | None = None   # timestamp, exclusive, on a full hour
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        """The key its values are stored under."""
+        return (self.broker_id, self.topic, self.json_key or "plain")
+
+    @property
+    def decoder(self) -> str:
+        return "json" if self.json_key else "plain"
+
+    def ended(self, now_ts: float) -> bool:
+        return self.replaced or (self.until is not None and self.until <= now_ts)
+
+    def includes(self, ts: float) -> bool:
+        return (self.start is None or ts >= self.start) and (self.until is None or ts < self.until)
+
+
+@dataclass
+class SeriesConfig:
+    """Several sensors shown as one: successive (replacement) or parallel (merge)."""
+    id: str
+    sources: list[SourceConfig]
+    stale_after: int | None = None  # seconds before a source no longer counts
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (SERIES_BROKER_ID, self.id, "plain")
+
 
 @dataclass
 class ValueConfig:
@@ -27,6 +72,7 @@ class TopicConfig:
     values: list[ValueConfig] = field(default_factory=list)
     decimals: int | None = None     # decimal places to round float values to
     card: list[str] = field(default_factory=lambda: ["basic"])  # card types
+    series: SeriesConfig | None = None  # set when the card shows a series
 
 
 @dataclass
@@ -74,6 +120,7 @@ _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 class AppConfig:
     brokers: list[BrokerConfig] = field(default_factory=list)
     tabs: list[TabConfig] = field(default_factory=list)
+    series: list[SeriesConfig] = field(default_factory=list)
     fonts: FontConfig = field(default_factory=FontConfig)
     title: str = DEFAULT_TITLE
     log_level: str = "INFO"
@@ -137,11 +184,126 @@ def _parse_value_config(v: dict, v_ctx: str) -> ValueConfig:
     )
 
 
-def _parse_topics(raw_topics: list, ctx_prefix: str) -> list[TopicConfig]:
+def _parse_time_limit(value: object, field: str, ctx: str) -> float | None:
+    """Parse a local date or date and time; return its timestamp, rounded down to the hour."""
+    if value is None:
+        return None
+    for fmt in ("%Y-%m-%d", "%Y-%m-%d %H:%M"):
+        try:
+            ts = datetime.strptime(value, fmt).astimezone().timestamp()
+        except (TypeError, ValueError):
+            continue
+        return ts // 3600 * 3600
+    raise ValueError(f"{field!r} in {ctx} must be 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM', got {value!r}")
+
+
+def _parse_source(raw: dict, ctx_prefix: str) -> SourceConfig:
+    ctx = f"{ctx_prefix} / source {raw.get('topic', '?')!r}"
+    if raw.get("json_key") is not None:
+        _require_str(raw["json_key"], "json_key", ctx)
+    replaced = raw.get("replaced", False)
+    if not isinstance(replaced, bool):
+        raise ValueError(f"'replaced' in {ctx} must be a boolean, got {replaced!r}")
+    source = SourceConfig(
+        broker_id=_require_str(raw.get("broker_id"), "broker_id", ctx),
+        topic=_require_str(raw.get("topic"), "topic", ctx),
+        json_key=raw.get("json_key"),
+        replaced=replaced,
+        start=_parse_time_limit(raw.get("from"), "from", ctx),
+        until=_parse_time_limit(raw.get("until"), "until", ctx),
+    )
+    if source.start is not None and source.until is not None and source.start >= source.until:
+        raise ValueError(f"'from' must be before 'until' in {ctx}")
+    return source
+
+
+def _parse_series_section(raw_series: list, known_broker_ids: set[str]) -> list[SeriesConfig]:
+    now_ts = time.time()
+    series_list: list[SeriesConfig] = []
+    for raw in raw_series:
+        ctx = f"series {raw.get('id', '?')!r}"
+        series_id = _require_str(raw.get("id"), "id", ctx)
+        if any(s.id == series_id for s in series_list):
+            raise ValueError(f"Duplicate series id {series_id!r}")
+        sources = [_parse_source(s, ctx) for s in raw.get("sources", [])]
+        if not sources:
+            raise ValueError(f"'sources' in {ctx} must be a non-empty list")
+        keys = set()
+        for source in sources:
+            if source.broker_id not in known_broker_ids:
+                raise ValueError(
+                    f"Unknown broker_id {source.broker_id!r} in {ctx} / source {source.topic!r}. "
+                    f"Known ids: {sorted(known_broker_ids)}"
+                )
+            if source.key in keys:
+                raise ValueError(f"Source {source.key!r} is listed twice in {ctx}")
+            keys.add(source.key)
+        stale_after = raw.get("stale_after")
+        if stale_after is not None:
+            _check_positive_int(stale_after, "stale_after", ctx)
+        elif sum(not s.ended(now_ts) for s in sources) > 1:
+            raise ValueError(
+                f"'stale_after' is required in {ctx} because it has several active sources: "
+                f"without it, a sensor that goes silent would stay in the mean"
+            )
+        series_list.append(SeriesConfig(series_id, sources, stale_after))
+    return series_list
+
+
+def _check_series_usage(series_list: list[SeriesConfig], tabs: list[TabConfig]) -> None:
+    """Check series against each other and against the cards."""
+    now_ts = time.time()
+    cards = [topic for tab in tabs for area in tab.areas for topic in area.topics]
+    active_keys = set()  # what is subscribed and stored, by a card or a series
+    decoders: dict[tuple[str, str], set[str]] = {}
+    for card in cards:
+        if card.series is None:
+            json_keys = [v.json_key for v in card.values] if card.decoder == "json" else ["plain"]
+            active_keys.update((card.broker_id, card.topic, k) for k in json_keys)
+            decoders.setdefault((card.broker_id, card.topic), set()).add(card.decoder)
+    active_sources = [(s, src) for s in series_list for src in s.sources if not src.ended(now_ts)]
+    for _, source in active_sources:
+        active_keys.add(source.key)
+        decoders.setdefault((source.broker_id, source.topic), set()).add(source.decoder)
+
+    for series, source in active_sources:
+        if len(decoders[(source.broker_id, source.topic)]) > 1:
+            raise ValueError(
+                f"Topic {source.topic!r} in series {series.id!r} is used both as plain and as JSON"
+            )
+    for series in series_list:
+        for source in series.sources:
+            if source.replaced and source.until is None and source.key in active_keys:
+                raise ValueError(
+                    f"Source {source.topic!r} in series {series.id!r} is 'replaced' but still in use "
+                    f"elsewhere. Add 'until', so that its new values do not enter this series"
+                )
+        if not any(card.series is series for card in cards):
+            logger.warning("Series %r is not used by any card and is not subscribed", series.id)
+
+
+# Fields that make no sense on a card that shows a series.
+_NOT_WITH_SERIES = ("broker_id", "topic", "decoder", "values", "stale_after")
+
+
+def _parse_topics(
+    raw_topics: list, ctx_prefix: str, series_by_id: dict[str, SeriesConfig],
+) -> list[TopicConfig]:
     topics = []
     for t in raw_topics:
+        series = None
+        if "series" in t:
+            s_ctx = f"{ctx_prefix} / series {t['series']!r}"
+            series = series_by_id.get(_require_str(t["series"], "series", s_ctx))
+            if series is None:
+                raise ValueError(f"Unknown series in {s_ctx}. Known ids: {sorted(series_by_id)}")
+            for name in _NOT_WITH_SERIES:
+                if name in t:
+                    raise ValueError(f"{name!r} cannot be combined with 'series' in {s_ctx}")
+            # From here on it is a plain topic stored under the key of the series.
+            t = {**t, "topic": series.id, "stale_after": series.stale_after}
         t_ctx = f"{ctx_prefix} / topic {t.get('topic', '?')!r} (broker_id={t.get('broker_id', '?')!r})"
-        broker_id = _require_str(t.get("broker_id"), "broker_id", t_ctx)
+        broker_id = SERIES_BROKER_ID if series else _require_str(t.get("broker_id"), "broker_id", t_ctx)
         topic_str = _require_str(t.get("topic"), "topic", t_ctx)
         _check_enum(t.get("decoder", "plain"), _VALID_DECODERS, "decoder", t_ctx)
         raw_card = t.get("card", "basic")
@@ -176,6 +338,7 @@ def _parse_topics(raw_topics: list, ctx_prefix: str) -> list[TopicConfig]:
             values=values,
             decimals=t.get("decimals"),
             card=card_list,
+            series=series,
         ))
     return topics
 
@@ -212,7 +375,7 @@ def _check_unique_broker_ids(brokers: list[BrokerConfig]) -> None:
         seen.add(broker.id)
 
 
-def _parse_tabs_section(raw_tabs: list) -> list[TabConfig]:
+def _parse_tabs_section(raw_tabs: list, series_by_id: dict[str, SeriesConfig]) -> list[TabConfig]:
     tabs = []
     for tab_raw in raw_tabs:
         t_name = _require_str(tab_raw.get("name"), "name", f"tab {tab_raw.get('name', '?')!r}")
@@ -220,7 +383,7 @@ def _parse_tabs_section(raw_tabs: list) -> list[TabConfig]:
         areas = []
         for a in tab_raw.get("areas", []):
             a_ctx = f"{tab_ctx} / area {a.get('name', '?')!r}"
-            topics = _parse_topics(a.get("topics", []), a_ctx)
+            topics = _parse_topics(a.get("topics", []), a_ctx, series_by_id)
             areas.append(AreaConfig(name=a["name"], topics=topics))
         tabs.append(TabConfig(name=t_name, areas=areas))
     return tabs
@@ -233,7 +396,7 @@ def _validate_topic_broker_ids(
     for tab in tabs:
         for area in tab.areas:
             for topic in area.topics:
-                if topic.broker_id not in known_broker_ids:
+                if topic.series is None and topic.broker_id not in known_broker_ids:
                     raise ValueError(
                         f"Unknown broker_id {topic.broker_id!r} in tab {tab.name!r} / area {area.name!r} "
                         f"/ topic {topic.topic!r}. Known ids: {sorted(known_broker_ids)}"
@@ -267,16 +430,18 @@ def load_config(path: str) -> AppConfig:
     brokers = [_parse_broker(b) for b in data.get("brokers", [])]
     _check_unique_broker_ids(brokers)
 
-    tabs = _parse_tabs_section(data.get("tabs", []))
+    known_broker_ids = {b.id for b in brokers}
+    series_list = _parse_series_section(data.get("series", []), known_broker_ids)
+    tabs = _parse_tabs_section(data.get("tabs", []), {s.id: s for s in series_list})
     if "no_display" in data:
         logger.warning("Config key 'no_display' is no longer supported and is ignored")
 
-    known_broker_ids = {b.id for b in brokers}
     _validate_topic_broker_ids(tabs, known_broker_ids)
+    _check_series_usage(series_list, tabs)
 
     fonts, title = _parse_ui_section(data)
 
     raw_log_level = data.get("log_level", "INFO").upper()
     _check_enum(raw_log_level, _VALID_LOG_LEVELS, "log_level", "root")
 
-    return AppConfig(brokers=brokers, tabs=tabs, fonts=fonts, title=title, log_level=raw_log_level)
+    return AppConfig(brokers=brokers, tabs=tabs, series=series_list, fonts=fonts, title=title, log_level=raw_log_level)

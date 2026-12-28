@@ -19,7 +19,7 @@ A small Python web application that displays live MQTT topic values from multipl
 ```
 app/
 ├── main.py            # Entry point: load config, open store, register startup, build UI, ui.run()
-├── config.py          # Dataclasses + JSON loader (AppConfig, BrokerConfig, TabConfig, AreaConfig, TopicConfig, ValueConfig)
+├── config.py          # Dataclasses + JSON loader (AppConfig, BrokerConfig, TabConfig, AreaConfig, TopicConfig, ValueConfig, SeriesConfig, SourceConfig)
 ├── decoders.py        # Payload decoders: "plain" and "json" (dot-notation key)
 ├── mqtt_manager.py    # Async per-broker MQTT clients, write to the store, notify browser clients
 ├── store.py           # Store: in-memory live state + SQLite persistence and hourly rollups
@@ -35,6 +35,7 @@ tests/                 # pytest; NiceGUI and aiomqtt are mocked
 - **UI is built inside `@ui.page("/")`** — NiceGUI requires this; building UI at module level triggers "script mode" which forbids `app.on_startup`
 - **`app.on_startup` at module level** — opens the store and starts one `asyncio.Task` per broker
 - **A series is `(broker_id, topic, json_key)`** — `json_key` is `"plain"` for non-JSON topics
+- **Configured series combine sensors when reading** — values are always stored per sensor; `series` in the config joins several into one, for a replaced sensor or to merge sensors in the same place. A card showing one uses the key `("", series id, "plain")`, which the `Store` read methods resolve. See `spec/series.md`
 - **Normal view reads memory only** — `Store` keeps the latest value and a 4-day window of points per series in RAM; latest value, 24 h min/max, "24 h ago" and the 72 h sparkline never touch SQLite
 - **Push updates** — on each MQTT message, `mqtt_manager` puts `(broker_id, topic)` on a bounded queue per browser client; the client's `_watch` task refreshes the matching cards from the store
 - **Write-behind persistence** — writes are queued and flushed to SQLite in one transaction every 5 s (`_persist_loop` in `main.py`); a crash loses at most those seconds. `Store.open()` reloads the in-memory state after a restart
@@ -72,6 +73,7 @@ The SQLite file path is set via `DATA_PATH`, default `/data/mqtt-dashboard.db`.
 - `username` / `password` are optional (null if not needed)
 - `unit` on topics is optional
 - `card` is one of or a list of `basic` (default), `minmax`, `sparkline`
+- `series` (root level, optional) lists sensors shown as one; a card then has `"series": "<id>"` instead of `broker_id` and `topic`. Mark a replaced sensor with `"replaced": true`
 - See `config/example.json` for JSON topics, `stale_after`, `decimals` and `ui` settings
 
 ## Running

@@ -10,6 +10,17 @@
       "password": null
     }
   ],
+  "series": [
+    {
+      "id": "outdoor-temp",
+      "stale_after": 1800,
+      "sources": [
+        { "broker_id": "mosquitto-test", "topic": "test/outdoor/old-sensor/temperature", "replaced": true },
+        { "broker_id": "mosquitto-test", "topic": "test/outdoor/north/temperature" },
+        { "broker_id": "mosquitto-test", "topic": "test/outdoor/south/temperature" }
+      ]
+    }
+  ],
   "tabs": [
     {
       "name": "Sensors",
@@ -19,6 +30,12 @@
           "topics": [
             { "broker_id": "mosquitto-test", "topic": "test/temperature", "label": "Temperature", "unit": "°C", "stale_after": 60, "card": "minmax" },
             { "broker_id": "mosquitto-test", "topic": "test/temperature", "label": "Temperature", "unit": "°C", "stale_after": 60, "card": "sparkline" }
+          ]
+        },
+        {
+          "name": "Several sensors as one",
+          "topics": [
+            { "series": "outdoor-temp", "label": "Outdoor", "unit": "°C", "decimals": 1, "card": ["minmax", "sparkline"] }
           ]
         },
         {

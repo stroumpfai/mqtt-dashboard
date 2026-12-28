@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import heapq
 import logging
 import sqlite3
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+
+from config import SeriesConfig, SourceConfig
 
 logger = logging.getLogger(__name__)
 
@@ -59,17 +63,27 @@ class DayStats:
     hours: dict[int, float] = field(default_factory=dict)  # local hour -> hourly mean
 
 
+def _mean(values: list[float]) -> float:
+    """Mean of several sensors, rounded so that 21.349999999999998 is not displayed."""
+    return values[0] if len(values) == 1 else round(sum(values) / len(values), 2)
+
+
 class Store:
     """Value store: RAM for the live view, SQLite for durability and look-back.
 
     All reads for the normal view (latest, 24 h stats, 72 h window) are served
     from memory. Writes are queued and persisted by flush(), which the app
     calls every few seconds; open() reloads the in-memory state after a
-    restart. Only daily_stats() reads from SQLite.
+    restart. Only the look-back methods read from SQLite.
+
+    Values are always stored per sensor. The configured series combine several
+    sensors when reading: the read methods accept the key of a series in place
+    of the key of a sensor.
     """
 
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, series: list[SeriesConfig] | None = None) -> None:
         self._path = path
+        self._combined: dict[SeriesKey, SeriesConfig] = {s.key: s for s in series or []}
         self._db: sqlite3.Connection | None = None
         self._series_ids: dict[SeriesKey, int] = {}
         self._latest: dict[SeriesKey, tuple[float | str, datetime]] = {}
@@ -228,21 +242,101 @@ class Store:
 
     # ── reads for the normal view (memory only) ──────────────────────────────
 
+    def series_of(self, broker_id: str, topic: str) -> list[tuple[str, str]]:
+        """Return (broker_id, topic) of the keys of all series this topic is a source of."""
+        return [
+            key[:2] for key, series in self._combined.items()
+            if any((s.broker_id, s.topic) == (broker_id, topic) for s in series.sources)
+        ]
+
     def query_last(
-        self, broker_id: str, topic: str, json_key: str,
+        self, broker_id: str, topic: str, json_key: str, now: datetime | None = None,
     ) -> tuple[float | str, datetime] | None:
-        return self._latest.get((broker_id, topic, json_key))
+        """Return the latest value and its time; for a series, the mean of its
+        sensors that are not stale and the time of the newest reading."""
+        key = (broker_id, topic, json_key)
+        series = self._combined.get(key)
+        if series is None:
+            return self._latest.get(key)
+
+        now = now or datetime.now(timezone.utc)
+        active, ended = [], []
+        for source in series.sources:
+            reading = self._last_included(source)
+            if reading is not None:
+                (ended if source.ended(now.timestamp()) else active).append(reading)
+        # A replaced sensor only counts until its successor has sent something.
+        readings = active or ended
+        if not readings:
+            return None
+        newest = max(readings, key=lambda r: r[1])
+        if isinstance(newest[0], str) or not active:
+            return newest
+        fresh = [
+            value for value, ts in active
+            if not isinstance(value, str)
+            and (series.stale_after is None or (now - ts).total_seconds() <= series.stale_after)
+        ]
+        return (_mean(fresh), newest[1]) if fresh else newest
+
+    def _last_included(self, source: SourceConfig) -> tuple[float | str, datetime] | None:
+        """The latest reading of a source within its from / until limits."""
+        latest = self._latest.get(source.key)
+        if latest is None or source.includes(latest[1].timestamp()):
+            return latest
+        for ts, value in reversed(self._points.get(source.key, ())):
+            if source.includes(ts):
+                return value, datetime.fromtimestamp(ts, timezone.utc)
+        return None
+
+    def _combined_points(
+        self, series: SeriesConfig, since_ts: float, now_ts: float,
+    ) -> Iterator[tuple[float, float]]:
+        """The curve of a series: at each reading of any sensor, the mean of the
+        last reading of every sensor that is not stale at that moment."""
+        stale_after = series.stale_after
+        first_ts = since_ts - (stale_after or 0)  # readings that still count at since_ts
+        points = [
+            [(ts, i, value) for ts, value in self._points.get(source.key, ())
+             if ts >= first_ts and source.includes(ts)]
+            for i, source in enumerate(series.sources)
+        ]
+        # An ended sensor stops counting right after its last reading.
+        end_ts = {
+            i: points[i][-1][0] for i, source in enumerate(series.sources)
+            if points[i] and source.ended(now_ts)
+        }
+        last: dict[int, tuple[float, float]] = {}
+        for ts, i, value in heapq.merge(*points):
+            last[i] = (ts, value)
+            last = {
+                j: reading for j, reading in last.items()
+                if ts <= end_ts.get(j, ts) and (stale_after is None or ts - reading[0] <= stale_after)
+            }
+            if ts >= since_ts:
+                yield ts, _mean([v for _, v in last.values()])
 
     def query_minmax(
         self, broker_id: str, topic: str, json_key: str, now: datetime | None = None,
     ) -> tuple[float | None, float | None, float | None]:
         """Return (min_24h, max_24h, ago_24h). Any value is None if no data.
 
-        ago_24h is the last value in the ±30 min window around 24 h back.
+        ago_24h is the last value in the ±30 min window around 24 h back. For a
+        series, min and max are the extremes over the readings of all sensors.
         """
         now_ts = (now or datetime.now(timezone.utc)).timestamp()
         day_start = now_ts - 24 * 3600
         ago_start, ago_stop = day_start - 1800, day_start + 1800
+        series = self._combined.get((broker_id, topic, json_key))
+        if series is not None:
+            values = [
+                value for source in series.sources
+                for ts, value in self._points.get(source.key, ())
+                if day_start <= ts <= now_ts and source.includes(ts)
+            ]
+            ago = [v for ts, v in self._combined_points(series, ago_start, now_ts) if ts < ago_stop]
+            return (min(values, default=None), max(values, default=None), ago[-1] if ago else None)
+
         min_val = max_val = ago_val = None
         for ts, value in reversed(self._points.get((broker_id, topic, json_key), ())):
             if ts < ago_start:
@@ -260,11 +354,13 @@ class Store:
         self, broker_id: str, topic: str, json_key: str, since: datetime,
     ) -> list[tuple[datetime, float]]:
         since_ts = since.timestamp()
-        return [
-            (datetime.fromtimestamp(ts, timezone.utc), value)
-            for ts, value in self._points.get((broker_id, topic, json_key), ())
-            if ts >= since_ts
-        ]
+        key = (broker_id, topic, json_key)
+        series = self._combined.get(key)
+        if series is not None:
+            points = self._combined_points(series, since_ts, datetime.now(timezone.utc).timestamp())
+        else:
+            points = ((ts, value) for ts, value in self._points.get(key, ()) if ts >= since_ts)
+        return [(datetime.fromtimestamp(ts, timezone.utc), value) for ts, value in points]
 
     # ── look-back (SQLite) ───────────────────────────────────────────────────
 
@@ -274,27 +370,38 @@ class Store:
         """Per local calendar day aggregates for first_day..last_day inclusive.
 
         Hourly rollups are stored in UTC and grouped into days here, so the
-        day boundaries follow the local timezone including DST changes.
+        day boundaries follow the local timezone including DST changes. For a
+        series, the mean of an hour is the mean of the sensors' hourly means,
+        so a sensor that sends more often does not weigh more.
         """
         if self._db is None:
             return {}
         self.flush()
-        sid = self._series_ids.get((broker_id, topic, json_key))
-        if sid is None:
-            return {}
+        key = (broker_id, topic, json_key)
+        series = self._combined.get(key)
+        sources = series.sources if series else [SourceConfig(*key)]
         start = datetime.combine(first_day, datetime.min.time()).astimezone()
         stop = datetime.combine(last_day + timedelta(days=1), datetime.min.time()).astimezone()
+        # UTC hour -> (min, max, mean) of each source that has data for it
+        hours: dict[int, list[tuple[float, float, float]]] = {}
+        for source in sources:
+            for hour, h_min, h_max, h_sum, h_count in self._db.execute(
+                "SELECT hour, min, max, sum, count FROM hourly"
+                " WHERE series_id = ? AND hour >= ? AND hour < ?",
+                (self._series_ids.get(source.key), int(start.timestamp() // 3600),
+                 -(-int(stop.timestamp()) // 3600)),
+            ):
+                if source.includes(hour * 3600):
+                    hours.setdefault(hour, []).append((h_min, h_max, h_sum / h_count))
         days: dict[date, DayStats] = {}
-        for hour, h_min, h_max, h_sum, h_count in self._db.execute(
-            "SELECT hour, min, max, sum, count FROM hourly"
-            " WHERE series_id = ? AND hour >= ? AND hour < ? ORDER BY hour",
-            (sid, int(start.timestamp() // 3600), -(-int(stop.timestamp()) // 3600)),
-        ):
+        for hour, parts in sorted(hours.items()):
             local = datetime.fromtimestamp(hour * 3600, timezone.utc).astimezone()
             day = local.date()
             if not first_day <= day <= last_day:
                 continue
-            mean = h_sum / h_count
+            h_min = min(p[0] for p in parts)
+            h_max = max(p[1] for p in parts)
+            mean = sum(p[2] for p in parts) / len(parts)
             stats = days.get(day)
             if stats is None:
                 stats = days[day] = DayStats(min=h_min, max=h_max, avg=0.0)
@@ -306,3 +413,27 @@ class Store:
         for stats in days.values():
             stats.avg = sum(stats.hours.values()) / len(stats.hours)
         return days
+
+    def replacement_days(
+        self, broker_id: str, topic: str, json_key: str, now: datetime | None = None,
+    ) -> list[date]:
+        """Local days on which a sensor of this series was replaced: the day of
+        'until', or else of the last stored value. Empty if it is not a series."""
+        series = self._combined.get((broker_id, topic, json_key))
+        if self._db is None or series is None:
+            return []
+        self.flush()
+        now_ts = (now or datetime.now(timezone.utc)).timestamp()
+        days = set()
+        for source in series.sources:
+            if not source.ended(now_ts):
+                continue
+            hours = [
+                hour for (hour,) in self._db.execute(
+                    "SELECT hour FROM hourly WHERE series_id = ?", (self._series_ids.get(source.key),)
+                ) if source.includes(hour * 3600)
+            ]
+            if hours:
+                ts = source.until if source.until is not None else max(hours) * 3600
+                days.add(datetime.fromtimestamp(ts).date())
+        return sorted(days)

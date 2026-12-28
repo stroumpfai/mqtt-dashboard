@@ -28,7 +28,7 @@ logging.getLogger("hpack").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 logger.info("MQTT Dashboard version=%s build=%s", os.getenv("VERSION", "dev"), os.getenv("BUILD_TIME", "unknown"))
 
-store = Store(os.getenv("DATA_PATH", "/data/mqtt-dashboard.db"))
+store = Store(os.getenv("DATA_PATH", "/data/mqtt-dashboard.db"), config.series)
 
 FLUSH_INTERVAL = 5.0      # seconds between writes of queued values to SQLite
 PRUNE_INTERVAL = 3600.0   # seconds between retention clean-ups
@@ -84,14 +84,16 @@ async def _watch(
 ) -> None:
     try:
         while True:
-            broker_id, topic = await q.get()
+            message_topic = await q.get()
             now = datetime.now(timezone.utc)
-            for slot_key in slots_for_topic(label_map, broker_id, topic):
-                update_label(label_map, store, broker_id, topic, slot_key, now)
-            for slot_key in slots_for_topic(minmax_label_map, broker_id, topic):
-                update_minmax_label(minmax_label_map, store, broker_id, topic, slot_key, now)
-            for slot_key in slots_for_topic(sparkline_map, broker_id, topic):
-                update_sparkline_label(sparkline_map, store, broker_id, topic, slot_key, now)
+            # The cards of the topic itself, and of every series it is part of.
+            for broker_id, topic in (message_topic, *store.series_of(*message_topic)):
+                for slot_key in slots_for_topic(label_map, broker_id, topic):
+                    update_label(label_map, store, broker_id, topic, slot_key, now)
+                for slot_key in slots_for_topic(minmax_label_map, broker_id, topic):
+                    update_minmax_label(minmax_label_map, store, broker_id, topic, slot_key, now)
+                for slot_key in slots_for_topic(sparkline_map, broker_id, topic):
+                    update_sparkline_label(sparkline_map, store, broker_id, topic, slot_key, now)
     except Exception:
         logger.exception("_watch() crashed")
 

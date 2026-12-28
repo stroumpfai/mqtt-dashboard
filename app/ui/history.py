@@ -159,7 +159,8 @@ class HistoryDialog:
         with ui.dialog() as self._dialog, ui.card().style("width: 900px; max-width: 95vw"):
             with ui.row().classes("w-full items-center justify-between no-wrap"):
                 with ui.row().classes("items-baseline gap-2").style(f"font-size: {fonts.area}px"):
-                    self._title = ui.label().classes("text-weight-medium text-grey-8")
+                    self._area = ui.label().classes("text-weight-medium text-grey-8")
+                    self._title = ui.label().classes("text-weight-medium text-grey-6")
                     self._unit = ui.label().classes("text-weight-medium text-grey-5")
                 ui.button(icon="close", on_click=self._dialog.close).props("flat round dense color=grey-7")
 
@@ -264,6 +265,7 @@ class HistoryDialog:
 
     def open(self, target: HistoryTarget) -> None:
         self._target = target
+        self._area.set_text(target.area)
         self._title.set_text(target.label)
         self._unit.set_text(target.unit or "")
         self._refresh_chart()

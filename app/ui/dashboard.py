@@ -43,6 +43,7 @@ class SparklineEntry:
 class HistoryTarget:
     """What a card shows — passed to the look-back view when a card is clicked."""
     key: SeriesKey
+    area: str  # name of the area the card is in, e.g. the sensor or the room
     label: str
     unit: str | None
     decimals: int | None
@@ -246,7 +247,7 @@ def build_dashboard(
                                     key = (topic_cfg.broker_id, topic_cfg.topic, json_key)
                                     on_click = None
                                     if on_history is not None:
-                                        target = HistoryTarget(key, slot.label, slot.unit, slot.decimals)
+                                        target = HistoryTarget(key, area.name, slot.label, slot.unit, slot.decimals)
                                         on_click = lambda target=target: on_history(target)
                                     for card_type in slot.card:
                                         if card_type == "basic":

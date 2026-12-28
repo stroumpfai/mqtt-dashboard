@@ -104,6 +104,8 @@ APP_UID=1001
 APP_GID=1001
 ```
 
+The container has a read-only filesystem and no special rights. Only `data` and a small temporary folder are writable.
+
 ### Back up the history
 
 Stop the container first, so that the copy is complete:

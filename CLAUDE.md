@@ -91,6 +91,8 @@ Config is volume-mounted read-only into the container at `/config/`. The SQLite 
 
 The container runs as the unprivileged user `app` with UID and GID 1000. The host folder mounted at `/data/` must be writable by that user, and the config readable. Create `./data` yourself before the first start: if it is missing, Docker creates it owned by root and the app cannot open its database. To run as another id, set `APP_UID` and `APP_GID` in the environment or in a `.env` file next to `docker-compose.yml`; no rebuild is needed.
 
+`docker-compose.yml` runs the container with a read-only filesystem, without capabilities and with `no-new-privileges`. Only `/data` and `/tmp` (16 MB, in memory) are writable; code that writes anywhere else needs a mount.
+
 ## Development
 The host uses the same Python version as the container. `.python-version` pins it for `uv`; when changing it, change the `FROM` line in the `Dockerfile` too.
 
@@ -104,7 +106,7 @@ uv pip install -r requirements.txt -r requirements-dev.txt
 - Current: `docker images` shows ~146MB — NiceGUI 4.2 + aiomqtt on python:3.14-alpine
 - `apk upgrade` at the top of the Dockerfile picks up Alpine security fixes newer than the base image (~5MB)
 - Dependencies are installed with `--no-compile`: saves ~39MB of `.pyc` at the cost of ~1.4s slower cold start
-- Because the app user cannot write to site-packages, bytecode compiled at first start goes to `/var/cache/pycache` (`PYTHONPYCACHEPREFIX`) and is reused on container restart
+- Because the app user cannot write to site-packages, bytecode compiled at first start goes to `/var/cache/pycache` (`PYTHONPYCACHEPREFIX`) and is reused on container restart. Not with `docker-compose.yml`: its read-only filesystem means every start compiles again (~2s instead of ~0.5s). A `tmpfs` there does not help, as it is emptied when the container stops
 - The Dockerfile removes what NiceGUI installs but the app never uses (~50MB): `uvloop`, `watchfiles`, `httptools`, `Pygments`, `docutils`, `PyYAML`, and the browser bundles of all NiceGUI elements except echart. `pip check` therefore reports missing `docutils` and `pygments`; that is expected
 - Before using `ui.markdown`, `ui.code`, `ui.restructured_text`, `ui.plotly`, `ui.mermaid`, `ui.codemirror`, `ui.aggrid`, `ui.json_editor`, `ui.scene`, `ui.xterm` or `ui.leaflet`, take the matching entry out of that removal list
 - After a NiceGUI upgrade, start the container and load the page once: a removed package that became a startup import fails at boot

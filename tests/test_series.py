@@ -92,6 +92,19 @@ class TestReplacementLive:
         replaced.write_value(*NEW, 22.0, _ago(minutes=5))
         assert [v for _, v in replaced.query_sparkline(*KEY, _ago(hours=1))] == [10.0, 15.0, 16.0, 22.0]
 
+    def test_sensor_and_a_series_of_only_that_sensor_read_the_same(self, make_store):
+        store = make_store(SourceConfig("b", "t/a"))
+        store.write_value(*A, 10.0, _ago(hours=30))
+        store.write_value(*A, 12.5, _ago(hours=24))
+        store.write_value(*A, 11.0, _ago(minutes=5))
+        today = NOW.astimezone().date()
+        for read, args in (
+            (store.query_last, (NOW,)), (store.query_minmax, (NOW,)), (store.query_sparkline, (_ago(hours=72),)),
+            (store.daily_stats, (today - timedelta(days=2), today)), (store.replacement_days, (NOW,)),
+        ):
+            assert read(*A, *args) == read(*KEY, *args), read.__name__
+        assert store.query_last(*A, NOW) == (11.0, _ago(minutes=5))
+
     def test_sensors_stay_readable_on_their_own(self, replaced):
         replaced.write_value(*OLD, 10.0, _ago(hours=2))
         replaced.write_value(*NEW, 21.0, NOW)

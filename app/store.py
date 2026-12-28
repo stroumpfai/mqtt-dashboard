@@ -260,16 +260,17 @@ class Store:
             if any((s.broker_id, s.topic) == (broker_id, topic) for s in series.sources)
         ]
 
+    def _series_for(self, key: SeriesKey) -> SeriesConfig:
+        """The configured series of this key, or else the sensor of this key as
+        a series of its own, so that both are read in the same way."""
+        return self._combined.get(key) or SeriesConfig(key[1], [SourceConfig(*key)])
+
     def query_last(
         self, broker_id: str, topic: str, json_key: str, now: datetime | None = None,
     ) -> tuple[float | str, datetime] | None:
         """Return the latest value and its time; for a series, the mean of its
         sensors that are not stale and the time of the newest reading."""
-        key = (broker_id, topic, json_key)
-        series = self._combined.get(key)
-        if series is None:
-            return self._latest.get(key)
-
+        series = self._series_for((broker_id, topic, json_key))
         now = now or datetime.now(timezone.utc)
         active, ended = [], []
         for source in series.sources:
@@ -339,13 +340,15 @@ class Store:
             i: points[i][-1][0] for i, source in enumerate(series.sources)
             if points[i] and source.ended(now_ts)
         }
+        can_drop_out = stale_after is not None or bool(end_ts)
         last: dict[int, tuple[float, float]] = {}
         for ts, i, value in heapq.merge(*points):
             last[i] = (ts, value)
-            last = {
-                j: reading for j, reading in last.items()
-                if ts <= end_ts.get(j, ts) and (stale_after is None or ts - reading[0] <= stale_after)
-            }
+            if can_drop_out:
+                last = {
+                    j: reading for j, reading in last.items()
+                    if ts <= end_ts.get(j, ts) and (stale_after is None or ts - reading[0] <= stale_after)
+                }
             if ts >= since_ts:
                 yield ts, _mean([v for _, v in last.values()])
 
@@ -360,6 +363,9 @@ class Store:
         now_ts = (now or datetime.now(timezone.utc)).timestamp()
         day_start = now_ts - 24 * 3600
         ago_start, ago_stop = day_start - 1800, day_start + 1800
+        # The only read that treats a single sensor on its own: it runs for every
+        # card on every message, and the loop below stops after 25 hours where
+        # the series path walks the whole window in memory.
         series = self._combined.get((broker_id, topic, json_key))
         if series is not None:
             values = [
@@ -386,13 +392,8 @@ class Store:
     def query_sparkline(
         self, broker_id: str, topic: str, json_key: str, since: datetime,
     ) -> list[tuple[datetime, float]]:
-        since_ts = since.timestamp()
-        key = (broker_id, topic, json_key)
-        series = self._combined.get(key)
-        if series is not None:
-            points = self._combined_points(series, since_ts, datetime.now(timezone.utc).timestamp())
-        else:
-            points = ((ts, value) for ts, value in self._points.get(key, ()) if ts >= since_ts)
+        series = self._series_for((broker_id, topic, json_key))
+        points = self._combined_points(series, since.timestamp(), datetime.now(timezone.utc).timestamp())
         return [(datetime.fromtimestamp(ts, timezone.utc), value) for ts, value in points]
 
     # ── look-back (SQLite) ───────────────────────────────────────────────────
@@ -410,9 +411,7 @@ class Store:
         if self._db is None:
             return {}
         self.flush()
-        key = (broker_id, topic, json_key)
-        series = self._combined.get(key)
-        sources = series.sources if series else [SourceConfig(*key)]
+        sources = self._series_for((broker_id, topic, json_key)).sources
         start = datetime.combine(first_day, datetime.min.time()).astimezone()
         stop = datetime.combine(last_day + timedelta(days=1), datetime.min.time()).astimezone()
         # UTC hour -> (min, max, mean) of each source that has data for it
@@ -452,8 +451,8 @@ class Store:
     ) -> list[date]:
         """Local days on which a sensor of this series was replaced: the day of
         'until', or else of the last stored value. Empty if it is not a series."""
-        series = self._combined.get((broker_id, topic, json_key))
-        if self._db is None or series is None:
+        series = self._series_for((broker_id, topic, json_key))
+        if self._db is None:
             return []
         self.flush()
         now_ts = (now or datetime.now(timezone.utc)).timestamp()

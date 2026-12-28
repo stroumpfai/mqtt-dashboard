@@ -39,16 +39,41 @@ class TestBuildChartData:
         assert mins == [1.0, None, 3.0]
         assert line == [1.5, None, 3.5]
 
-    def test_hour_mode_uses_that_hours_value(self):
-        days = {D1: DayStats(min=1.0, max=9.0, avg=5.0, hours={8: 4.0, 14: 7.0})}
-        _, _, _, line = build_chart_data(days, D1, D1, 14)
-        assert line == [7.0]
+    def test_hour_mode_is_the_mean_of_the_hour_before_and_after(self):
+        days = {D1: DayStats(min=1.0, max=9.0, avg=5.0, hours={7: 4.0, 8: 6.0, 9: 100.0})}
+        _, _, _, line = build_chart_data(days, D1, D1, 8)
+        assert line == [5.0]
 
-    def test_hour_mode_gap_when_nothing_received_in_that_hour(self):
+    def test_hour_mode_uses_the_one_hour_that_has_data(self):
+        days = {D1: DayStats(min=1.0, max=9.0, avg=5.0, hours={7: 4.0})}
+        _, _, _, line = build_chart_data(days, D1, D1, 8)
+        assert line == [4.0]
+
+    def test_hour_mode_gap_when_nothing_received_around_that_hour(self):
         days = {D1: DayStats(min=1.0, max=9.0, avg=5.0, hours={8: 4.0})}
-        _, mins, _, line = build_chart_data(days, D1, D1, 14)
+        _, mins, _, line = build_chart_data(days, D1, D1, 16)
         assert line == [None]
         assert mins == [1.0]  # min/max still shown
+
+    def test_midnight_uses_the_last_hour_of_the_day_before(self):
+        days = {
+            D1: DayStats(min=1.0, max=9.0, avg=5.0, hours={23: 2.0}),
+            D2: DayStats(min=1.0, max=9.0, avg=5.0, hours={0: 4.0, 23: 8.0}),
+        }
+        dates, _, _, line = build_chart_data(days, D2, D2, 0)
+        assert dates == ["02.03.26"]
+        assert line == [3.0]
+
+    def test_midnight_without_the_day_before(self):
+        days = {D1: DayStats(min=1.0, max=9.0, avg=5.0, hours={0: 4.0, 23: 8.0})}
+        _, _, _, line = build_chart_data(days, D1, D1, 0)
+        assert line == [4.0]
+
+    def test_day_without_data_stays_a_gap_at_midnight(self):
+        days = {D1: DayStats(min=1.0, max=9.0, avg=5.0, hours={23: 2.0})}
+        _, mins, _, line = build_chart_data(days, D1, D2, 0)
+        assert mins == [1.0, None]
+        assert line == [None, None]
 
 
 class TestYAxisRange:

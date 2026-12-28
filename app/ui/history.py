@@ -24,9 +24,32 @@ _Y_STEP = 10  # the y-axis grows in steps of this size when values do not fit
 _LINE, _BAND_BASE, _BAND, _LONE = 0, 1, 2, 3
 
 AVERAGE = "avg"
+HOUR_STEP = 4  # the line can show the value at every 4th hour of the day
 _LINE_MODES: dict[str | int, str] = {AVERAGE: "Daily average"} | {
-    h: f"Value at {h:02d}:00" for h in range(24)
+    h: f"{h:02d}:00" for h in range(0, 24, HOUR_STEP)
 }
+
+
+def value_around_hour(days: dict[date, DayStats], day: date, hour: int) -> float | None:
+    """Return the mean of the hour before and the hour after `hour` on `day`.
+
+    For 08:00 that is 07:00 to 09:00. For 00:00 the hour before is the last
+    hour of the previous day. It is the mean of the two hourly means; if only
+    one of the two hours has data, that one is used.
+    """
+    if hour == 0:
+        before = days.get(day - timedelta(days=1))
+        before_hour = 23
+    else:
+        before = days.get(day)
+        before_hour = hour - 1
+    after = days.get(day)
+    means = [
+        stats.hours[h]
+        for stats, h in ((before, before_hour), (after, hour))
+        if stats is not None and h in stats.hours
+    ]
+    return sum(means) / len(means) if means else None
 
 
 def build_chart_data(
@@ -38,7 +61,8 @@ def build_chart_data(
     """Return (dates, min, max, line) with one entry per day, None where no data.
 
     Dates are written as dd.mm.yy. mode is AVERAGE for the daily average, or a
-    local hour (0-23) for the mean of the values received during that hour.
+    local hour (0-23) for the mean of the hour before and the hour after it;
+    for hour 0, days should also hold the day before first_day.
     """
     dates: list[str] = []
     mins: list[float | None] = []
@@ -55,7 +79,7 @@ def build_chart_data(
         elif mode == AVERAGE:
             line.append(stats.avg)
         else:
-            line.append(stats.hours.get(mode))
+            line.append(value_around_hour(days, day, mode))
         day += timedelta(days=1)
     return dates, mins, maxs, line
 
@@ -140,8 +164,10 @@ class HistoryDialog:
                 ui.button(icon="close", on_click=self._dialog.close).props("flat round dense color=grey-7")
 
             with ui.row().classes("w-full items-center gap-4"):
-                self._range = ui.toggle(list(RANGES), value=DEFAULT_RANGE, on_change=self._refresh_chart)
-                self._mode = ui.select(_LINE_MODES, value=AVERAGE, on_change=self._refresh_chart).props("dense outlined")
+                # Wrap on a narrow screen; a toggle would otherwise be cut off.
+                wrap = "flex-wrap: wrap; max-width: 100%"
+                self._range = ui.toggle(list(RANGES), value=DEFAULT_RANGE, on_change=self._refresh_chart).style(wrap)
+                self._mode = ui.toggle(_LINE_MODES, value=AVERAGE, on_change=self._refresh_chart).style(wrap)
 
             # Series order must match _LINE, _BAND_BASE, _BAND, _LONE.
             self._chart = ui.echart({
@@ -250,9 +276,11 @@ class HistoryDialog:
             return
         last_day = date.today()
         first_day = last_day - timedelta(days=RANGES[self._range.value] - 1)
-        days = self._store.daily_stats(*self._target.key, first_day, last_day)
+        # One day more: the value at 00:00 includes the last hour of the day before.
+        days = self._store.daily_stats(*self._target.key, first_day - timedelta(days=1), last_day)
         mode = self._mode.value
         dates, mins, maxs, line = build_chart_data(days, first_day, last_day, mode)
+        has_data = any(day >= first_day for day in days)
 
         decimals = self._target.decimals
         mins, maxs, line = (_rounded(values, decimals) for values in (mins, maxs, line))
@@ -267,8 +295,8 @@ class HistoryDialog:
         series[_BAND]["data"] = band_data(mins, maxs)
         series[_LONE]["data"] = lone_points(line)
         self._chart.update()
-        self._chart.set_visibility(bool(days))
-        self._empty.set_visibility(not days)
+        self._chart.set_visibility(has_data)
+        self._empty.set_visibility(not has_data)
 
     def _refresh_day(self) -> None:
         if self._target is None:

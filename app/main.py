@@ -73,7 +73,7 @@ async def _startup() -> None:
         app.shutdown()
         return
     _persist_task = asyncio.create_task(_persist_loop(), name="store-persist")
-    start_all(config.brokers, config.tabs, store, subscribers)
+    start_all(config.brokers, config.tabs, store, subscribers, config.no_display)
 
 
 async def _watch(

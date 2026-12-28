@@ -10,6 +10,15 @@
       "password": null
     }
   ],
+  "no_display": [
+    { "broker_id": "mosquitto-test", "topic": "test/cellar/temperature" },
+    {
+      "broker_id": "mosquitto-test",
+      "topic": "test/cellar/env",
+      "decoder": "json",
+      "values": [{ "json_key": "humidity" }, { "json_key": "battery.level" }]
+    }
+  ],
   "series": [
     {
       "id": "outdoor-temp",

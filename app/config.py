@@ -121,6 +121,7 @@ class AppConfig:
     brokers: list[BrokerConfig] = field(default_factory=list)
     tabs: list[TabConfig] = field(default_factory=list)
     series: list[SeriesConfig] = field(default_factory=list)
+    no_display: list[TopicConfig] = field(default_factory=list)  # stored without a card
     fonts: FontConfig = field(default_factory=FontConfig)
     title: str = DEFAULT_TITLE
     log_level: str = "INFO"
@@ -250,17 +251,23 @@ def _parse_series_section(raw_series: list, known_broker_ids: set[str]) -> list[
     return series_list
 
 
-def _check_series_usage(series_list: list[SeriesConfig], tabs: list[TabConfig]) -> None:
-    """Check series against each other and against the cards."""
+def _stored_keys(topic: TopicConfig) -> list[tuple[str, str, str]]:
+    """The keys the values of a topic are stored under."""
+    json_keys = [v.json_key for v in topic.values] if topic.decoder == "json" else ["plain"]
+    return [(topic.broker_id, topic.topic, k) for k in json_keys]
+
+
+def _check_series_usage(
+    series_list: list[SeriesConfig], tabs: list[TabConfig], no_display: list[TopicConfig],
+) -> None:
+    """Check series against each other, the cards and the topics stored without a card."""
     now_ts = time.time()
     cards = [topic for tab in tabs for area in tab.areas for topic in area.topics]
-    active_keys = set()  # what is subscribed and stored, by a card or a series
+    active_keys = set()  # what is subscribed and stored: by a card, a series or no_display
     decoders: dict[tuple[str, str], set[str]] = {}
-    for card in cards:
-        if card.series is None:
-            json_keys = [v.json_key for v in card.values] if card.decoder == "json" else ["plain"]
-            active_keys.update((card.broker_id, card.topic, k) for k in json_keys)
-            decoders.setdefault((card.broker_id, card.topic), set()).add(card.decoder)
+    for topic in [card for card in cards if card.series is None] + no_display:
+        active_keys.update(_stored_keys(topic))
+        decoders.setdefault((topic.broker_id, topic.topic), set()).add(topic.decoder)
     active_sources = [(s, src) for s in series_list for src in s.sources if not src.ended(now_ts)]
     for _, source in active_sources:
         active_keys.add(source.key)
@@ -280,6 +287,14 @@ def _check_series_usage(series_list: list[SeriesConfig], tabs: list[TabConfig]) 
                 )
         if not any(card.series is series for card in cards):
             logger.warning("Series %r is not used by any card and is not subscribed", series.id)
+            continue
+        stored = {source.key for source in series.sources if not source.ended(now_ts)}
+        for topic in no_display:
+            if stored.intersection(_stored_keys(topic)):
+                logger.warning(
+                    "Topic %r in 'no_display' is already stored as a source of series %r",
+                    topic.topic, series.id,
+                )
 
 
 # Fields that make no sense on a card that shows a series.
@@ -341,6 +356,54 @@ def _parse_topics(
             series=series,
         ))
     return topics
+
+
+# Fields that only make sense on a card.
+_DISPLAY_FIELDS = ("label", "unit", "decimals", "card", "stale_after")
+
+
+def _parse_no_display(raw_topics: list, known_broker_ids: set[str]) -> list[TopicConfig]:
+    """Parse the topics that are subscribed and stored without a card."""
+    topics: list[TopicConfig] = []
+    for t in raw_topics:
+        t_ctx = f"no_display / topic {t.get('topic', '?')!r} (broker_id={t.get('broker_id', '?')!r})"
+        broker_id = _require_str(t.get("broker_id"), "broker_id", t_ctx)
+        topic_str = _require_str(t.get("topic"), "topic", t_ctx)
+        if broker_id not in known_broker_ids:
+            raise ValueError(f"Unknown broker_id {broker_id!r} in {t_ctx}. Known ids: {sorted(known_broker_ids)}")
+        if any((p.broker_id, p.topic) == (broker_id, topic_str) for p in topics):
+            raise ValueError(f"Duplicate (broker_id, topic) in no_display: {broker_id!r} / {topic_str!r}")
+        decoder = _check_enum(t.get("decoder", "plain"), _VALID_DECODERS, "decoder", t_ctx)
+        raw_values = t.get("values", [])
+        if decoder == "json" and not raw_values:
+            raise ValueError(
+                f"'decoder' is 'json' but 'values' is empty in {t_ctx}. "
+                f"Provide at least one entry in 'values', or use decoder 'plain'."
+            )
+        if decoder == "plain" and "values" in t:
+            raise ValueError(f"'values' needs decoder 'json' in {t_ctx}")
+        json_keys = [_require_str(v.get("json_key"), "json_key", t_ctx) for v in raw_values]
+        if len(set(json_keys)) < len(json_keys):
+            raise ValueError(f"A 'json_key' is listed twice in {t_ctx}")
+        for name in _DISPLAY_FIELDS:
+            if name in t or any(name in v for v in raw_values):
+                raise ValueError(f"{name!r} is a display field and is not allowed in {t_ctx}")
+        topics.append(TopicConfig(
+            broker_id=broker_id,
+            topic=topic_str,
+            decoder=decoder,
+            values=[ValueConfig(json_key=k, label="") for k in json_keys],
+        ))
+    return topics
+
+
+def _check_no_display_not_on_cards(no_display: list[TopicConfig], tabs: list[TabConfig]) -> None:
+    on_cards = {(t.broker_id, t.topic) for tab in tabs for area in tab.areas for t in area.topics}
+    for topic in no_display:
+        if (topic.broker_id, topic.topic) in on_cards:
+            raise ValueError(
+                f"(broker_id, topic) {topic.broker_id!r} / {topic.topic!r} appears in both tabs and no_display"
+            )
 
 
 def _parse_broker(b: dict) -> BrokerConfig:
@@ -433,15 +496,18 @@ def load_config(path: str) -> AppConfig:
     known_broker_ids = {b.id for b in brokers}
     series_list = _parse_series_section(data.get("series", []), known_broker_ids)
     tabs = _parse_tabs_section(data.get("tabs", []), {s.id: s for s in series_list})
-    if "no_display" in data:
-        logger.warning("Config key 'no_display' is no longer supported and is ignored")
+    no_display = _parse_no_display(data.get("no_display", []), known_broker_ids)
 
     _validate_topic_broker_ids(tabs, known_broker_ids)
-    _check_series_usage(series_list, tabs)
+    _check_no_display_not_on_cards(no_display, tabs)
+    _check_series_usage(series_list, tabs, no_display)
 
     fonts, title = _parse_ui_section(data)
 
     raw_log_level = data.get("log_level", "INFO").upper()
     _check_enum(raw_log_level, _VALID_LOG_LEVELS, "log_level", "root")
 
-    return AppConfig(brokers=brokers, tabs=tabs, series=series_list, fonts=fonts, title=title, log_level=raw_log_level)
+    return AppConfig(
+        brokers=brokers, tabs=tabs, series=series_list, no_display=no_display,
+        fonts=fonts, title=title, log_level=raw_log_level,
+    )

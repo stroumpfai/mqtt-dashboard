@@ -5,6 +5,7 @@ import logging
 import math
 import ssl
 import time
+from collections.abc import Sequence
 from datetime import datetime, timezone
 
 import aiomqtt
@@ -292,6 +293,7 @@ def _source_topics(series: SeriesConfig) -> list[TopicConfig]:
 def _build_broker_topic_maps(
     brokers: list[BrokerConfig],
     tabs: list[TabConfig],
+    no_display: Sequence[TopicConfig] = (),
 ) -> dict[str, dict[str, TopicConfig]]:
     broker_topic_maps: dict[str, dict[str, TopicConfig]] = {b.id: {} for b in brokers}
     for tab in tabs:
@@ -299,6 +301,9 @@ def _build_broker_topic_maps(
             for card in area.topics:
                 for topic in _source_topics(card.series) if card.series else [card]:
                     _merge_topic(broker_topic_maps, topic, tab.name)
+    # Stored without a card. Merged, since a series may read other keys of the same topic.
+    for topic in no_display:
+        _merge_topic(broker_topic_maps, topic, "no_display")
 
     return broker_topic_maps
 
@@ -308,8 +313,9 @@ def start_all(
     tabs: list[TabConfig],
     store: Store,
     subscribers: list[asyncio.Queue[tuple[str, str]]],
+    no_display: Sequence[TopicConfig] = (),
 ) -> None:
-    broker_topic_maps = _build_broker_topic_maps(brokers, tabs)
+    broker_topic_maps = _build_broker_topic_maps(brokers, tabs, no_display)
     for broker in brokers:
         task = asyncio.create_task(
             run_broker(broker, broker_topic_maps[broker.id], store, subscribers),

@@ -465,14 +465,3 @@ class TestValidationBrokerId:
         path = _write_config(_cfg_with_topic(broker_id="ghost"))
         with pytest.raises(ValueError, match="Known ids"):
             load_config(path)
-
-
-class TestNoDisplayRemoved:
-    def test_legacy_no_display_key_is_ignored(self):
-        """Configs written for the InfluxDB era still load; the key has no effect."""
-        path = _write_config({
-            "brokers": [_broker()],
-            "no_display": [{"broker_id": "b", "topic": "nd/1"}],
-        })
-        cfg = load_config(path)
-        assert not hasattr(cfg, "no_display")

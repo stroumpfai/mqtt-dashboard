@@ -8,4 +8,5 @@ config/influxdb.json
 config/config.json
 config/config-ttn-only.json
 data/
+data-backup/
 Caddyfile

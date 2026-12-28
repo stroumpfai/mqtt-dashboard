@@ -21,7 +21,8 @@ from config import SERIES_BROKER_ID, SeriesConfig, SourceConfig, load_config  # 
 import mqtt_manager  # noqa: E402
 from mqtt_manager import _build_broker_topic_maps  # noqa: E402
 from store import Store  # noqa: E402
-from ui.history import replacement_marks  # noqa: E402
+from ui.dashboard import HistoryTarget  # noqa: E402
+from ui.history import AVERAGE, DAY_FORMAT, HistoryDialog, replacement_marks  # noqa: E402
 
 NOW = datetime(2026, 6, 15, 12, 0, 0, tzinfo=timezone.utc)
 OLD, NEW = ("b", "t/old", "plain"), ("b", "t/new", "plain")
@@ -82,6 +83,14 @@ class TestReplacementLive:
         replaced.write_value(*NEW, 20.0, _ago(minutes=10))
         points = replaced.query_sparkline(*KEY, _ago(hours=1))
         assert points == [(_ago(minutes=20), 10.0), (_ago(minutes=10), 20.0)]
+
+    def test_sparkline_is_the_mean_while_both_sensors_send(self, replaced):
+        """The old sensor counts until its last reading, then drops out at once."""
+        replaced.write_value(*OLD, 10.0, _ago(minutes=30))
+        replaced.write_value(*NEW, 20.0, _ago(minutes=20))
+        replaced.write_value(*OLD, 12.0, _ago(minutes=10))
+        replaced.write_value(*NEW, 22.0, _ago(minutes=5))
+        assert [v for _, v in replaced.query_sparkline(*KEY, _ago(hours=1))] == [10.0, 15.0, 16.0, 22.0]
 
     def test_sensors_stay_readable_on_their_own(self, replaced):
         replaced.write_value(*OLD, 10.0, _ago(hours=2))
@@ -168,6 +177,25 @@ class TestMergeLive:
         merged.write_value(*B, 30.0, _ago(minutes=5))
         assert merged.query_minmax(*KEY, NOW)[:2] == (10.0, 30.0)
 
+    def test_24h_ago_is_the_mean_at_that_time(self, merged):
+        merged.write_value(*A, 10.0, _ago(hours=24, minutes=10))
+        merged.write_value(*B, 20.0, _ago(hours=24, minutes=5))
+        merged.write_value(*A, 30.0, _ago(hours=1))
+        assert merged.query_minmax(*KEY, NOW)[2] == 15.0
+
+    def test_24h_ago_leaves_out_a_sensor_that_was_silent_then(self, merged):
+        merged.write_value(*A, 10.0, _ago(hours=25))
+        merged.write_value(*B, 20.0, _ago(hours=24))
+        assert merged.query_minmax(*KEY, NOW)[2] == 20.0
+
+    def test_sensors_on_different_brokers(self, make_store):
+        store = make_store(SourceConfig("b1", "t/a"), SourceConfig("b2", "t/a"), stale_after=1800)
+        store.write_value("b1", "t/a", "plain", 20.0, _ago(minutes=10))
+        store.write_value("b2", "t/a", "plain", 22.0, _ago(minutes=5))
+        assert store.query_last(*KEY, NOW) == (21.0, _ago(minutes=5))
+        assert store.series_of("b2", "t/a") == [KEY[:2]]
+        assert store.series_of("b3", "t/a") == []
+
     def test_sparkline_is_the_running_mean(self, merged):
         merged.write_value(*A, 20.0, _ago(minutes=50))
         merged.write_value(*B, 22.0, _ago(minutes=40))
@@ -219,6 +247,19 @@ class TestLookBack:
     def test_no_replacement_day_without_data_or_series(self, replaced):
         assert replaced.replacement_days(*KEY, NOW) == []
         assert replaced.replacement_days(*OLD, NOW) == []
+
+    def test_chart_gets_the_replacement_mark(self, replaced):
+        yesterday = date.today() - timedelta(days=1)
+        replaced.write_value(*OLD, 5.0, _local(yesterday, 10))
+        dialog = HistoryDialog.__new__(HistoryDialog)  # without building the NiceGUI elements
+        dialog._store, dialog._day, dialog._empty = replaced, None, MagicMock()
+        dialog._target = HistoryTarget(KEY, "Area", "Temp", None, None)
+        dialog._range, dialog._mode = MagicMock(value="1 month"), MagicMock(value=AVERAGE)
+        options = {"tooltip": {}, "xAxis": {}, "yAxis": {}, "series": [{}, {}, {}, {}]}
+        dialog._chart = MagicMock(options=options)
+        dialog._refresh_chart()
+        marks = options["series"][0]["markLine"]["data"]
+        assert yesterday.strftime(DAY_FORMAT) in [mark.get("xAxis") for mark in marks]
 
     def test_marks_only_inside_the_chart(self):
         marks = replacement_marks([date(2026, 1, 1), DAY], date(2026, 3, 1), date(2026, 3, 31))
@@ -274,6 +315,24 @@ class TestConfig:
 
     def test_replaced_source_needs_no_stale_after(self, load):
         load([_source("t/old", replaced=True), _source("t/new")])
+
+    def test_source_with_a_past_until_needs_no_stale_after(self, load):
+        load([_source("t/old", until="2026-01-10"), _source("t/new")])
+        with pytest.raises(ValueError, match="'stale_after' is required"):
+            load([_source("t/old", until="2999-01-10"), _source("t/new")])
+
+    def test_sources_on_different_brokers_are_subscribed_on_each(self, tmp_path):
+        path = tmp_path / "config.json"
+        path.write_text(json.dumps({
+            "brokers": [{"id": "b1", "name": "B1", "host": "h1"}, {"id": "b2", "name": "B2", "host": "h2"}],
+            "series": [{"id": "s", "stale_after": 60, "sources": [
+                {"broker_id": "b1", "topic": "t/a"}, {"broker_id": "b2", "topic": "t/b"},
+            ]}],
+            "tabs": [{"name": "T", "areas": [{"name": "A", "topics": [{"series": "s"}]}]}],
+        }))
+        cfg = load_config(str(path))
+        topics = _build_broker_topic_maps(cfg.brokers, cfg.tabs)
+        assert {broker: list(found) for broker, found in topics.items()} == {"b1": ["t/a"], "b2": ["t/b"]}
 
     def test_duplicate_id(self, load):
         one = {"id": "s", "sources": [_source("t/a")]}

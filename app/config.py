@@ -268,7 +268,9 @@ def _check_series_usage(
     for topic in [card for card in cards if card.series is None] + no_display:
         active_keys.update(_stored_keys(topic))
         decoders.setdefault((topic.broker_id, topic.topic), set()).add(topic.decoder)
-    active_sources = [(s, src) for s in series_list for src in s.sources if not src.ended(now_ts)]
+    # A series that no card uses is not subscribed, so its sources are not active.
+    shown = [s for s in series_list if any(card.series is s for card in cards)]
+    active_sources = [(s, src) for s in shown for src in s.sources if not src.ended(now_ts)]
     for _, source in active_sources:
         active_keys.add(source.key)
         decoders.setdefault((source.broker_id, source.topic), set()).add(source.decoder)
@@ -285,7 +287,7 @@ def _check_series_usage(
                     f"Source {source.topic!r} in series {series.id!r} is 'replaced' but still in use "
                     f"elsewhere. Add 'until', so that its new values do not enter this series"
                 )
-        if not any(card.series is series for card in cards):
+        if series not in shown:
             logger.warning("Series %r is not used by any card and is not subscribed", series.id)
             continue
         stored = {source.key for source in series.sources if not source.ended(now_ts)}

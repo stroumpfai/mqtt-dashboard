@@ -279,6 +279,20 @@ class TestConfig:
         load([_source("t/a")], cards=[])
         assert "not used by any card" in caplog.text
 
+    def test_unused_series_is_not_active(self, load):
+        """It is not subscribed, so it cannot clash with what is (rules 6 and 7)."""
+        unused = {"id": "unused", "stale_after": 60, "sources": [_source("t/old"), _source("t/env")]}
+        shown = {"id": "s", "sources": [_source("t/old", replaced=True), _source("t/new")]}
+        cards = [
+            {"series": "s"},
+            {"broker_id": "b", "topic": "t/env", "decoder": "json", "values": [{"json_key": "temp", "label": "T"}]},
+        ]
+        load([], cards=cards, series=[unused, shown])
+
+    def test_replaced_source_of_an_unused_series_still_needs_until(self, load):
+        with pytest.raises(ValueError, match="Add 'until'"):
+            load([_source("t/old", replaced=True)], cards=[{"broker_id": "b", "topic": "t/old"}])
+
 
 # ── subscriptions ─────────────────────────────────────────────────────────────
 

@@ -14,7 +14,7 @@ if "nicegui" not in sys.modules:
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
 
 from store import DayStats  # noqa: E402
-from ui.history import AVERAGE, build_chart_data, _rounded  # noqa: E402
+from ui.history import AVERAGE, band_data, build_chart_data, lone_points, tooltip_formatter, y_axis_range, _rounded  # noqa: E402
 
 D1, D2, D3 = date(2026, 3, 1), date(2026, 3, 2), date(2026, 3, 3)
 
@@ -22,7 +22,7 @@ D1, D2, D3 = date(2026, 3, 1), date(2026, 3, 2), date(2026, 3, 3)
 class TestBuildChartData:
     def test_one_entry_per_day_in_range(self):
         dates, mins, maxs, line = build_chart_data({}, D1, D3, AVERAGE)
-        assert dates == ["2026-03-01", "2026-03-02", "2026-03-03"]
+        assert dates == ["01.03.26", "02.03.26", "03.03.26"]
         assert mins == maxs == line == [None, None, None]
 
     def test_average_mode(self):
@@ -49,6 +49,57 @@ class TestBuildChartData:
         _, mins, _, line = build_chart_data(days, D1, D1, 14)
         assert line == [None]
         assert mins == [1.0]  # min/max still shown
+
+
+class TestYAxisRange:
+    def test_same_range_as_the_sparkline_card(self):
+        assert y_axis_range([5.0, None], [21.5]) == (-10, 30)
+
+    def test_no_data_keeps_the_sparkline_range(self):
+        assert y_axis_range([None], []) == (-10, 30)
+
+    def test_widens_in_steps_of_ten_when_values_do_not_fit(self):
+        assert y_axis_range([-12.5], [64.0]) == (-20, 70)
+
+    def test_widens_only_the_side_that_overflows(self):
+        assert y_axis_range([40.0], [55.0]) == (-10, 60)
+
+
+class TestBandData:
+    def test_height_is_max_minus_min_and_keeps_the_max(self):
+        assert band_data([2.0], [9.5]) == [{"value": 7.5, "max": 9.5}]
+
+    def test_negative_min(self):
+        assert band_data([-4.0], [3.0]) == [{"value": 7.0, "max": 3.0}]
+
+    def test_missing_day_is_a_gap(self):
+        assert band_data([1.0, None], [2.0, None]) == [{"value": 1.0, "max": 2.0}, None]
+
+
+class TestLonePoints:
+    def test_keeps_only_values_without_a_neighbour(self):
+        assert lone_points([1.0, None, 2.0, 3.0, None, 4.0]) == [1.0, None, None, None, None, 4.0]
+
+    def test_single_day(self):
+        assert lone_points([5.0]) == [5.0]
+
+    def test_no_lone_point_in_a_run(self):
+        assert lone_points([None, 1.0, 2.0, None]) == [None, None, None, None]
+
+
+class TestTooltipFormatter:
+    def test_fixed_decimals_and_unit(self):
+        js = tooltip_formatter("°C", 1)
+        assert "v.toFixed(1)" in js
+        assert '" \\u00b0C"' in js
+
+    def test_no_decimals_and_no_unit(self):
+        js = tooltip_formatter(None, None)
+        assert "String(v)" in js
+        assert '+ ""' in js
+
+    def test_unit_cannot_break_out_of_the_string(self):
+        assert '"; alert(1); "' not in tooltip_formatter('"; alert(1); "', None)
 
 
 class TestRounded:

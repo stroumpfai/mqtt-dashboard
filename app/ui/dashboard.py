@@ -149,6 +149,22 @@ def refresh_staleness(
 
 _SPARKLINE_GAP_MS = 3600 * 1000  # gaps wider than 1 h break the line
 
+# Y-axis range of the sparkline card; the look-back chart starts from the same one.
+CHART_Y_MIN = -10
+CHART_Y_MAX = 30
+
+# Chart styling shared by the sparkline card and the look-back chart.
+CHART_COLOR = "#5070dd"  # first colour of the ECharts 6 palette
+CHART_AXIS_LABEL = {"fontSize": 9, "color": "#bbb"}
+CHART_SPLIT_LINE = {"show": True, "lineStyle": {"color": "#eee"}}
+CHART_ZERO_LINE = {
+    "silent": True,
+    "symbol": "none",
+    "data": [{"yAxis": 0}],
+    "lineStyle": {"color": "#aaa", "type": "solid", "width": 1},
+    "label": {"show": False},
+}
+
 
 def _build_sparkline_data(
     points: list[tuple[datetime, float]],
@@ -313,22 +329,18 @@ def _build_sparkline_card(
                 "show": True,
                 "minInterval": 86400000,
                 "maxInterval": 86400000,
-                "axisLabel": {
-                    "formatter": "{dd}.{MM}",
-                    "fontSize": 9,
-                    "color": "#bbb",
-                },
+                "axisLabel": {"formatter": "{dd}.{MM}", **CHART_AXIS_LABEL},
                 "axisLine": {"show": False},
                 "axisTick": {"show": False},
-                "splitLine": {"show": True, "lineStyle": {"color": "#eee"}},
+                "splitLine": CHART_SPLIT_LINE,
             },
             "yAxis": {
                 "type": "value",
                 "show": True,
-                "min": -10,
-                "max": 30,
-                "axisLabel": {"show": True, "fontSize": 9, "color": "#bbb"},
-                "splitLine": {"show": True, "lineStyle": {"color": "#eee"}},
+                "min": CHART_Y_MIN,
+                "max": CHART_Y_MAX,
+                "axisLabel": {"show": True, **CHART_AXIS_LABEL},
+                "splitLine": CHART_SPLIT_LINE,
             },
             "series": [{
                 "type": "line",
@@ -336,14 +348,10 @@ def _build_sparkline_card(
                 "smooth": True,
                 "symbol": "none",
                 "connectNulls": False,
-                "areaStyle": {"opacity": 0.3},
-                "markLine": {
-                    "silent": True,
-                    "symbol": "none",
-                    "data": [{"yAxis": 0}],
-                    "lineStyle": {"color": "#aaa", "type": "solid", "width": 1},
-                    "label": {"show": False},
-                },
+                "lineStyle": {"color": CHART_COLOR},
+                "itemStyle": {"color": CHART_COLOR},
+                "areaStyle": {"color": CHART_COLOR, "opacity": 0.3},
+                "markLine": CHART_ZERO_LINE,
             }],
             "grid": {"left": 36, "right": 8, "top": 4, "bottom": 18},
         }).classes("w-full").style("height: 120px")

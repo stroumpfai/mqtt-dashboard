@@ -106,7 +106,7 @@ async def index(client: Client) -> None:
     label_map, minmax_label_map, sparkline_map = build_dashboard(
         config, on_history=lambda target: history.open(target),
     )
-    history = HistoryDialog(store)
+    history = HistoryDialog(store, config.fonts)
 
     now = datetime.now(timezone.utc)
     for broker_id, topic, slot_key in label_map:

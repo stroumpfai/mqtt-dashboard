@@ -85,6 +85,7 @@ A card has either `series` or `broker_id` + `topic`, not both. With `series`, th
 | Rounding | A mean of several sensors is rounded to 2 decimals, then `decimals` applies |
 | Time | Time of the newest reading |
 | Replaced sensor | Counts until its last reading; its last value is shown until the new sensor has sent something |
+| Replaced sensor that kept sending after `until` | Once its readings before `until` are older than 4 days, the mean of its last hour before `until` is shown, with the start of that hour as its time |
 | All sources stale | Most recent reading, greyed |
 | Sparkline | At each reading, the current-value rule as of that moment |
 | 24 h ago | Last sparkline value in the existing ±30 min window |

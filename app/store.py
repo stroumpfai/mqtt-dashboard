@@ -88,6 +88,14 @@ class Store:
         self._series_ids: dict[SeriesKey, int] = {}
         self._latest: dict[SeriesKey, tuple[float | str, datetime]] = {}
         self._points: dict[SeriesKey, deque[tuple[float, float]]] = {}
+        # Sources with a from / until limit, by the key of their sensor, and their last
+        # reading within it once that is older than the window in memory.
+        self._limited: dict[SeriesKey, list[SourceConfig]] = {}
+        for s in series or []:
+            for source in s.sources:
+                if source.start is not None or source.until is not None:
+                    self._limited.setdefault(source.key, []).append(source)
+        self._older: dict[tuple[SeriesKey, float | None, float | None], tuple[float, datetime] | None] = {}
         # Queued writes, persisted by flush()
         self._pending_raw: list[tuple[SeriesKey, float, float]] = []
         self._pending_hourly: dict[tuple[SeriesKey, int], list[float]] = {}
@@ -153,6 +161,9 @@ class Store:
         while points and points[0][0] < cutoff:
             points.popleft()
         self._pending_raw.append((key, ts, value))
+        for source in self._limited.get(key, ()):
+            if source.includes(ts):
+                self._older.pop((key, source.start, source.until), None)
 
         bucket = self._pending_hourly.get((key, int(ts // 3600)))
         if bucket is None:
@@ -287,7 +298,29 @@ class Store:
         for ts, value in reversed(self._points.get(source.key, ())):
             if source.includes(ts):
                 return value, datetime.fromtimestamp(ts, timezone.utc)
-        return None
+        return self._last_included_hour(source)
+
+    def _last_included_hour(self, source: SourceConfig) -> tuple[float, datetime] | None:
+        """The mean and start of the last stored hour of a source within its limits.
+
+        Only needed when the sensor kept sending after 'until' for longer than
+        the window in memory: the single readings are gone by then. Read from
+        SQLite once and kept until the source gets a new reading within its limits.
+        """
+        cache_key = (source.key, source.start, source.until)
+        if cache_key in self._older or self._db is None:
+            return self._older.get(cache_key)
+        self.flush()
+        row = self._db.execute(
+            "SELECT hour, sum / count FROM hourly WHERE series_id = ? AND hour >= ? AND hour < ?"
+            " ORDER BY hour DESC LIMIT 1",
+            (self._series_ids.get(source.key),
+             -1 if source.start is None else source.start // 3600,
+             float("inf") if source.until is None else source.until // 3600),
+        ).fetchone()
+        reading = row and (round(row[1], 2), datetime.fromtimestamp(row[0] * 3600, timezone.utc))
+        self._older[cache_key] = reading
+        return reading
 
     def _combined_points(
         self, series: SeriesConfig, since_ts: float, now_ts: float,

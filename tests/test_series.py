@@ -97,6 +97,30 @@ class TestLimits:
         assert store.query_minmax(*KEY, NOW)[:2] == (10.0, 10.0)
         assert [v for _, v in store.query_sparkline(*KEY, _ago(days=1))] == [10.0]
 
+    def test_old_value_survives_a_sensor_that_kept_sending_for_days(self, make_store):
+        """The readings before 'until' have left the window in memory; the last hour is shown."""
+        cut = _ago(days=6).replace(minute=0)
+        store = make_store(SourceConfig("b", "t/old", until=cut.timestamp()), SourceConfig("b", "t/new"))
+        hour = cut - timedelta(hours=1)
+        store.write_value(*OLD, 10.0, hour + timedelta(minutes=10))
+        store.write_value(*OLD, 11.0, hour + timedelta(minutes=40))
+        store.write_value(*OLD, 99.0, _ago(hours=1))
+        assert store.query_last(*KEY, NOW) == (10.5, hour)
+        store.write_value(*OLD, 98.0, _ago(minutes=5))  # still outside: no new look-up needed
+        assert store.query_last(*KEY, NOW) == (10.5, hour)
+        store.write_value(*NEW, 21.0, _ago(minutes=1))
+        assert store.query_last(*KEY, NOW) == (21.0, _ago(minutes=1))
+
+    def test_last_hour_is_looked_up_again_after_a_reading_within_the_limits(self, make_store):
+        cut = (NOW + timedelta(hours=2)).replace(minute=0).timestamp()
+        start = _ago(days=3).replace(minute=0)
+        store = make_store(SourceConfig("b", "t/a", start=start.timestamp(), until=cut))
+        store.write_value(*A, 1.0, start - timedelta(hours=1))
+        assert store.query_last(*KEY, NOW) is None
+        store.write_value(*A, 2.0, start + timedelta(minutes=30))
+        store.write_value(*A, 3.0, start + timedelta(days=9))  # past 'until'; pushes 2.0 out of memory
+        assert store.query_last(*KEY, NOW) == (2.0, start)
+
     def test_from_is_inclusive_and_until_exclusive(self, make_store):
         start, until = _ago(hours=3), _ago(hours=1)
         store = make_store(SourceConfig("b", "t/a", start=start.timestamp(), until=until.timestamp()))

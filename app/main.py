@@ -28,7 +28,8 @@ logging.getLogger("hpack").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 logger.info("MQTT Dashboard version=%s build=%s", os.getenv("VERSION", "dev"), os.getenv("BUILD_TIME", "unknown"))
 
-store = Store(os.getenv("DATA_PATH", "/data/mqtt-dashboard.db"), config.series)
+DATA_PATH = os.getenv("DATA_PATH", "/data/mqtt-dashboard.db")
+store = Store(DATA_PATH, config.series)
 
 FLUSH_INTERVAL = 5.0      # seconds between writes of queued values to SQLite
 PRUNE_INTERVAL = 3600.0   # seconds between retention clean-ups
@@ -69,7 +70,13 @@ async def _startup() -> None:
     try:
         store.open()
     except Exception:
-        logger.exception("Cannot open the data store — shutting down")
+        # Usual cause: Docker created the mounted host folder, which then belongs to root.
+        logger.exception(
+            "Cannot open the data store %s — shutting down. Its folder must exist and be "
+            "writable by UID %d, GID %d: create it on the host before the first start, "
+            "or change its owner",
+            DATA_PATH, os.getuid(), os.getgid(),
+        )
         app.shutdown()
         return
     _persist_task = asyncio.create_task(_persist_loop(), name="store-persist")

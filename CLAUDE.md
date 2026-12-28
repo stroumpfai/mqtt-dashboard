@@ -82,13 +82,14 @@ The SQLite file path is set via `DATA_PATH`, default `/data/mqtt-dashboard.db`.
 
 ```bash
 cp config/example.json config/config.json  # edit as needed
+mkdir -p data                              # before the first start, see below
 docker compose up --build
 # Open http://localhost:8080
 ```
 
 Config is volume-mounted read-only into the container at `/config/`. The SQLite file lives in a writable volume mounted at `/data/`.
 
-The container runs as the unprivileged user `app` with UID and GID 1000. The host folder mounted at `/data/` must be writable by that user, and the config readable. To run as another id, set `APP_UID` and `APP_GID` in the environment or in a `.env` file next to `docker-compose.yml`; no rebuild is needed.
+The container runs as the unprivileged user `app` with UID and GID 1000. The host folder mounted at `/data/` must be writable by that user, and the config readable. Create `./data` yourself before the first start: if it is missing, Docker creates it owned by root and the app cannot open its database. To run as another id, set `APP_UID` and `APP_GID` in the environment or in a `.env` file next to `docker-compose.yml`; no rebuild is needed.
 
 ## Development
 The host uses the same Python version as the container. `.python-version` pins it for `uv`; when changing it, change the `FROM` line in the `Dockerfile` too.

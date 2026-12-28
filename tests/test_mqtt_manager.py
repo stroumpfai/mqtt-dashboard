@@ -433,7 +433,7 @@ class TestStartAll:
         subscribers: list[asyncio.Queue] = []
         captured: dict[str, dict] = {}
 
-        async def fake_run_broker(broker, topic_map, writer, subscribers):
+        async def fake_run_broker(broker, topic_map, writer, subscribers, **kwargs):
             captured[broker.id] = topic_map
 
         async def _run():
@@ -454,7 +454,7 @@ class TestStartAll:
         subscribers: list[asyncio.Queue] = []
         captured: dict[str, dict] = {}
 
-        async def fake_run_broker(broker, topic_map, writer, subscribers):
+        async def fake_run_broker(broker, topic_map, writer, subscribers, **kwargs):
             captured[broker.id] = topic_map
 
         async def _run():
@@ -485,7 +485,7 @@ class TestStartAll:
         subscribers: list[asyncio.Queue] = []
         captured: dict[str, dict] = {}
 
-        async def fake_run_broker(broker, topic_map, writer, subscribers):
+        async def fake_run_broker(broker, topic_map, writer, subscribers, **kwargs):
             captured[broker.id] = topic_map
 
         async def _run():
@@ -513,7 +513,7 @@ class TestStartAll:
         subscribers: list[asyncio.Queue] = []
         captured: dict[str, dict] = {}
 
-        async def fake_run_broker(broker, topic_map, writer, subscribers):
+        async def fake_run_broker(broker, topic_map, writer, subscribers, **kwargs):
             captured[broker.id] = topic_map
 
         async def _run():
@@ -541,7 +541,7 @@ class TestStartAll:
         subscribers: list[asyncio.Queue] = []
         captured: dict[str, dict] = {}
 
-        async def fake_run_broker(broker, topic_map, writer, subscribers):
+        async def fake_run_broker(broker, topic_map, writer, subscribers, **kwargs):
             captured[broker.id] = topic_map
 
         async def _run():

@@ -71,7 +71,7 @@ They are not needed for a normal replacement: the old sensor stops, the new one 
 - the sensor was moved and now measures another place;
 - the old sensor kept sending from elsewhere before the config was changed.
 
-Format: `YYYY-MM-DD` (local midnight) or `YYYY-MM-DD HH:MM`, rounded down to the hour because long-term data is stored hourly. `from` is inclusive, `until` exclusive. A source whose `until` is in the past at startup is treated as `replaced`.
+Format: `YYYY-MM-DD` (local midnight) or `YYYY-MM-DD HH:MM`, rounded down to the hour because long-term data is stored hourly. `from` is inclusive, `until` exclusive. A source whose `until` has passed is treated as `replaced`, whether it passed before the start or passes while the app runs.
 
 ### Card fields
 
@@ -115,7 +115,7 @@ A series that no card uses logs a warning and is not subscribed.
 ## Internal behaviour
 
 - **Store:** the schema is unchanged. The read methods accept several sources with their limits.
-- **MQTT:** active sources are added to the topic map of their broker. `replaced` sources are not, since a retained message would be stored as a fresh reading at each reconnect.
+- **MQTT:** active sources are added to the topic map of their broker. `replaced` sources are not, since a retained message would be stored as a fresh reading at each reconnect. When an `until` passes while the app runs, the broker task builds its topic map again at the next message and unsubscribes the topics that are no longer in it.
 - **UI:** a message from any active source refreshes all cards of the series.
 - **Retention:** unchanged. A `replaced` source can be removed from the config after 400 days, when its data has expired.
 

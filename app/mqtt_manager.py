@@ -5,12 +5,13 @@ import logging
 import math
 import ssl
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 
 import aiomqtt
 
 from dataclasses import replace
+from functools import partial
 
 from config import BrokerConfig, SeriesConfig, TopicConfig, TabConfig, ValueConfig
 from decoders import decode
@@ -177,11 +178,29 @@ async def _run_message_loop(
     client: aiomqtt.Client,
     store: Store,
     subscribers: list[asyncio.Queue[tuple[str, str]]],
+    current_topics: Callable[[], dict[str, TopicConfig]] | None = None,
+    ends: Sequence[float] = (),
 ) -> None:
+    """Subscribe and store what arrives.
+
+    ends are the times at which a series source stops ('until'). After each of
+    them topic_map is replaced by current_topics(), so that the source is no
+    longer subscribed, exactly as after a restart.
+    """
+    if current_topics is not None:  # an 'until' may have passed while disconnected
+        _replace(topic_map, current_topics())
     for topic in topic_map:
         await client.subscribe(topic)
+    next_end = _next_end(ends)
 
     async for message in client.messages:
+        if current_topics is not None and next_end is not None and time.time() >= next_end:
+            current = current_topics()
+            for topic in topic_map.keys() - current.keys():
+                logger.info("Broker '%s': a series source has ended, unsubscribing %s", broker.name, topic)
+                await client.unsubscribe(topic)
+            _replace(topic_map, current)
+            next_end = _next_end(ends)
         topic_str = str(message.topic)
         payload = (
             message.payload.decode(errors="replace")
@@ -204,11 +223,23 @@ async def _run_message_loop(
             _notify(q, (broker.id, topic_str))
 
 
+def _replace(topic_map: dict[str, TopicConfig], current: dict[str, TopicConfig]) -> None:
+    topic_map.clear()
+    topic_map.update(current)
+
+
+def _next_end(ends: Sequence[float]) -> float | None:
+    now_ts = time.time()
+    return min((end for end in ends if end > now_ts), default=None)
+
+
 async def run_broker(
     broker: BrokerConfig,
     topic_map: dict[str, TopicConfig],
     store: Store,
     subscribers: list[asyncio.Queue[tuple[str, str]]],
+    current_topics: Callable[[], dict[str, TopicConfig]] | None = None,
+    ends: Sequence[float] = (),
 ) -> None:
     if not topic_map:
         logger.warning("Broker '%s' has no subscribed topics — task will not run", broker.name)
@@ -225,7 +256,7 @@ async def run_broker(
 
         logger.info("Connected to broker '%s' (%s:%d)", broker.name, broker.host, broker.port)
         try:
-            await _run_message_loop(broker, topic_map, client, store, subscribers)
+            await _run_message_loop(broker, topic_map, client, store, subscribers, current_topics, ends)
         except aiomqtt.MqttError as e:
             logger.warning("Broker '%s' connection error: %s — reconnecting in %ds", broker.name, e, reconnect_interval)
         except Exception:
@@ -316,9 +347,22 @@ def start_all(
     no_display: Sequence[TopicConfig] = (),
 ) -> None:
     broker_topic_maps = _build_broker_topic_maps(brokers, tabs, no_display)
+    # When the 'until' of a series source passes, its broker task builds its topics again.
+    ends = sorted({
+        source.until
+        for tab in tabs for area in tab.areas for card in area.topics if card.series
+        for source in card.series.sources if source.until is not None
+    })
+
+    def current_topics(broker_id: str) -> dict[str, TopicConfig]:
+        return _build_broker_topic_maps(brokers, tabs, no_display)[broker_id]
+
     for broker in brokers:
         task = asyncio.create_task(
-            run_broker(broker, broker_topic_maps[broker.id], store, subscribers),
+            run_broker(
+                broker, broker_topic_maps[broker.id], store, subscribers,
+                current_topics=partial(current_topics, broker.id) if ends else None, ends=ends,
+            ),
             name=f"mqtt-{broker.id}",
         )
         _broker_tasks.append(task)

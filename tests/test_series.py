@@ -1,11 +1,12 @@
 """Series: several sensors shown as one, successive (replacement) or parallel (merge)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -17,6 +18,7 @@ for _name in ("nicegui", "aiomqtt"):
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
 
 from config import SERIES_BROKER_ID, SeriesConfig, SourceConfig, load_config  # noqa: E402
+import mqtt_manager  # noqa: E402
 from mqtt_manager import _build_broker_topic_maps  # noqa: E402
 from store import Store  # noqa: E402
 from ui.history import replacement_marks  # noqa: E402
@@ -327,6 +329,52 @@ class TestSubscriptions:
         ])
         topics = _build_broker_topic_maps(cfg.brokers, cfg.tabs)["b"]
         assert list(topics) == ["t/new"]
+
+    def test_source_is_unsubscribed_when_until_passes_while_running(self, load, monkeypatch):
+        cfg = load([_source("t/old", until="2026-03-10"), _source("t/new")], stale_after=60)
+        until = cfg.series[0].sources[0].until
+        clock = [until - 10]
+        monkeypatch.setattr(mqtt_manager.time, "time", lambda: clock[0])
+        tasks = []
+        monkeypatch.setattr(mqtt_manager.asyncio, "create_task", lambda coro, **_: tasks.append(coro) or MagicMock())
+        monkeypatch.setattr(mqtt_manager, "_broker_tasks", [])
+        captured = {}
+
+        async def fake_run_broker(broker, topic_map, store, subscribers, **kwargs):
+            captured.update(kwargs, topic_map=topic_map)
+
+        monkeypatch.setattr(mqtt_manager, "run_broker", fake_run_broker)
+        store = MagicMock()
+        mqtt_manager.start_all(cfg.brokers, cfg.tabs, store, [])
+        asyncio.run(tasks[0])
+        topic_map = captured.pop("topic_map")
+        assert list(topic_map) == ["t/old", "t/new"]
+
+        def message(topic: str) -> MagicMock:
+            return MagicMock(topic=topic, payload=b"1.5")
+
+        async def messages():
+            yield message("t/old")   # before 'until': stored
+            clock[0] = until + 1
+            yield message("t/old")   # after: dropped, and the topic is unsubscribed
+            yield message("t/new")
+
+        client = MagicMock(subscribe=AsyncMock(), unsubscribe=AsyncMock(), messages=messages())
+        asyncio.run(mqtt_manager._run_message_loop(cfg.brokers[0], topic_map, client, store, [], **captured))
+
+        assert [call.args[1] for call in store.write_value.call_args_list] == ["t/old", "t/new"]
+        client.unsubscribe.assert_awaited_once_with("t/old")
+        assert list(topic_map) == ["t/new"]
+
+    def test_topics_are_not_rebuilt_without_an_until(self, load, monkeypatch):
+        cfg = load([_source("t/old", replaced=True), _source("t/new")])
+        tasks = []
+        monkeypatch.setattr(mqtt_manager.asyncio, "create_task", lambda coro, **_: tasks.append(coro) or MagicMock())
+        monkeypatch.setattr(mqtt_manager, "_broker_tasks", [])
+        run_broker = MagicMock()
+        monkeypatch.setattr(mqtt_manager, "run_broker", run_broker)
+        mqtt_manager.start_all(cfg.brokers, cfg.tabs, MagicMock(), [])
+        assert run_broker.call_args.kwargs == {"current_topics": None, "ends": []}
 
     def test_json_source_joins_the_values_of_a_card(self, load):
         cards = [

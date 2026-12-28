@@ -99,6 +99,14 @@ def y_axis_range(*series: list[float | None]) -> tuple[int, int]:
     return low, high
 
 
+def _parse_day(text: str | None) -> date | None:
+    """Return the day written as dd.mm.yy, or None if it is not one."""
+    try:
+        return datetime.strptime(text or "", DAY_FORMAT).date()
+    except (TypeError, ValueError):
+        return None
+
+
 def _rounded(values: list[float | None], decimals: int | None) -> list[float | None]:
     digits = 2 if decimals is None else decimals
     return [None if v is None else round(v, digits) for v in values]
@@ -137,6 +145,14 @@ def replacement_marks(replaced_on: list[date], first_day: date, last_day: date) 
     ]
 
 
+def day_mark(day: date | None, first_day: date, last_day: date) -> list[dict]:
+    """Return the chart mark for the chosen day: a solid vertical line in the
+    chart colour. Empty when no day is chosen or it is outside the chart."""
+    if day is None or not first_day <= day <= last_day:
+        return []
+    return [{"xAxis": day.strftime(DAY_FORMAT), "lineStyle": {"color": CHART_COLOR, "type": "solid", "width": 1}}]
+
+
 def tooltip_formatter(unit: str | None, decimals: int | None) -> str:
     """Return the JavaScript tooltip formatter: the day, then max, line and min."""
     number = "String(v)" if decimals is None else f"v.toFixed({decimals})"
@@ -163,6 +179,7 @@ class HistoryDialog:
         self._store = store
         self._fonts = fonts
         self._target: HistoryTarget | None = None
+        self._day: date | None = None  # the day marked on the chart, with its figures below
 
         with ui.dialog() as self._dialog, ui.card().style("width: 900px; max-width: 95vw"):
             with ui.row().classes("w-full items-center justify-between no-wrap"):
@@ -229,15 +246,20 @@ class HistoryDialog:
                         "itemStyle": {"color": CHART_COLOR, "opacity": 0.5},
                     },
                 ],
-            }, on_point_click=lambda e: self._date.set_value(e.name)).classes("w-full").style("height: 320px")
+            }, on_point_click=lambda e: self._set_day(_parse_day(e.name))).classes("w-full").style("height: 320px")
             self._empty = ui.label("No history recorded yet for this value.").classes("text-grey-6")
 
-            ui.separator()
-            with ui.row().classes("w-full items-center gap-6"):
-                self._date = ui.date_input("Date", on_change=self._refresh_day) \
-                    .props('dense outlined stack-label mask="##.##.##"').style("width: 150px")
-                self._date.picker.props(f'mask="{_DAY_MASK}" first-day-of-week=1')
-                self._date.picker.on_value_change(self._date.menu.close)
+            # The chosen day: its own panel, so it does not read as a control of the chart.
+            with ui.row().classes("w-full items-center gap-6 bg-grey-2 rounded-borders q-pa-sm"):
+                with ui.row().classes("items-center gap-0 no-wrap"):
+                    step = "flat round dense color=grey-7"
+                    ui.button(icon="chevron_left", on_click=lambda: self._step_day(-1)).props(step)
+                    with ui.button(icon="event").props("flat dense no-caps color=grey-8") as self._day_button:
+                        with ui.menu() as menu:
+                            self._picker = ui.date(mask=_DAY_MASK, on_change=self._on_pick) \
+                                .props("first-day-of-week=1")
+                            self._picker.on_value_change(menu.close)
+                    self._next = ui.button(icon="chevron_right", on_click=lambda: self._step_day(1)).props(step)
                 with ui.row().classes("items-center gap-6") as self._day_figures:
                     self._day_min = self._figure("min")
                     self._day_max = self._figure("max")
@@ -276,10 +298,29 @@ class HistoryDialog:
         self._area.set_text(target.area)
         self._title.set_text(target.label)
         self._unit.set_text(target.unit or "")
-        self._refresh_chart()
-        self._date.set_value((date.today() - timedelta(days=1)).strftime(DAY_FORMAT))
-        self._refresh_day()
+        self._set_day(date.today() - timedelta(days=1))
         self._dialog.open()
+
+    def _set_day(self, day: date | None) -> None:
+        """Choose the day that is marked on the chart and detailed below it."""
+        if day is None:
+            return
+        self._day = min(day, date.today())
+        text = self._day.strftime(DAY_FORMAT)
+        self._day_button.set_text(text)
+        self._picker.set_value(text)
+        self._next.set_enabled(self._day < date.today())
+        self._refresh_chart()
+        self._refresh_day()
+
+    def _step_day(self, days: int) -> None:
+        if self._day is not None:
+            self._set_day(self._day + timedelta(days=days))
+
+    def _on_pick(self, e) -> None:
+        day = _parse_day(e.value)
+        if day != self._day:  # also called when _set_day updates the picker
+            self._set_day(day)
 
     def _refresh_chart(self) -> None:
         if self._target is None:
@@ -302,6 +343,7 @@ class HistoryDialog:
         series[_LINE]["data"] = line
         series[_LINE]["name"] = "average" if mode == AVERAGE else f"at {mode:02d}:00"
         marks = replacement_marks(self._store.replacement_days(*self._target.key), first_day, last_day)
+        marks += day_mark(self._day, first_day, last_day)
         series[_LINE]["markLine"] = {**CHART_ZERO_LINE, "data": [*CHART_ZERO_LINE["data"], *marks]}
         series[_BAND_BASE]["data"] = mins
         series[_BAND]["data"] = band_data(mins, maxs)
@@ -311,14 +353,9 @@ class HistoryDialog:
         self._empty.set_visibility(not has_data)
 
     def _refresh_day(self) -> None:
-        if self._target is None:
+        if self._target is None or self._day is None:
             return
-        try:
-            day = datetime.strptime(self._date.value or "", DAY_FORMAT).date()
-        except ValueError:
-            stats = None
-        else:
-            stats = self._store.daily_stats(*self._target.key, day, day).get(day)
+        stats = self._store.daily_stats(*self._target.key, self._day, self._day).get(self._day)
         self._day_figures.set_visibility(stats is not None)
         self._day_empty.set_visibility(stats is None)
         if stats is None:

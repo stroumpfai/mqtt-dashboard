@@ -14,7 +14,10 @@ if "nicegui" not in sys.modules:
 sys.path.insert(0, str(Path(__file__).parent.parent / "app"))
 
 from store import DayStats  # noqa: E402
-from ui.history import AVERAGE, band_data, build_chart_data, lone_points, tooltip_formatter, y_axis_range, _rounded  # noqa: E402
+from ui.history import (  # noqa: E402
+    AVERAGE, band_data, build_chart_data, day_mark, lone_points, tooltip_formatter, y_axis_range,
+    _parse_day, _rounded,
+)
 
 D1, D2, D3 = date(2026, 3, 1), date(2026, 3, 2), date(2026, 3, 3)
 
@@ -110,6 +113,30 @@ class TestLonePoints:
 
     def test_no_lone_point_in_a_run(self):
         assert lone_points([None, 1.0, 2.0, None]) == [None, None, None, None]
+
+
+class TestDayMark:
+    def test_marks_the_chosen_day_as_written_on_the_chart(self):
+        marks = day_mark(D2, D1, D3)
+        assert [m["xAxis"] for m in marks] == ["02.03.26"]
+        assert marks[0]["lineStyle"]["type"] == "solid"
+
+    def test_no_mark_outside_the_chart(self):
+        assert day_mark(D1, D2, D3) == []
+        assert day_mark(D3, D1, D2) == []
+
+    def test_no_mark_without_a_chosen_day(self):
+        assert day_mark(None, D1, D3) == []
+
+
+class TestParseDay:
+    def test_reads_dd_mm_yy(self):
+        assert _parse_day("02.03.26") == D2
+
+    def test_none_when_not_a_day(self):
+        assert _parse_day("2026-03-02") is None
+        assert _parse_day("") is None
+        assert _parse_day(None) is None
 
 
 class TestTooltipFormatter:

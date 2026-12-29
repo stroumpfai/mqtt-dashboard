@@ -19,6 +19,9 @@ services:
       - CONFIG_PATH=/config/config.json
       - DATA_PATH=/data/mqtt-dashboard.db
       - TZ=Europe/Zurich
+      # Address or network of the reverse proxy, set in .env. Without it the
+      # number of open pages is limited in total, but not per visitor.
+      - TRUSTED_PROXY=${TRUSTED_PROXY:-}
     restart: unless-stopped
     # Limit what a compromised app could do: only ./data and /tmp are
     # writable, and no process can gain extra rights.

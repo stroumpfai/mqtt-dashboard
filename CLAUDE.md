@@ -22,6 +22,7 @@ app/
 ├── config.py          # Dataclasses + JSON loader (AppConfig, BrokerConfig, TabConfig, AreaConfig, TopicConfig, ValueConfig, SeriesConfig, SourceConfig)
 ├── decoders.py        # Payload decoders: "plain" and "json" (dot-notation key)
 ├── mqtt_manager.py    # Async per-broker MQTT clients, write to the store, notify browser clients
+├── page_limit.py      # Limit on open pages, in total and per visitor
 ├── store.py           # Store: in-memory live state + SQLite persistence and hourly rollups
 └── ui/
     ├── dashboard.py   # NiceGUI layout: tabs, areas, cards (basic / minmax / sparkline)
@@ -39,6 +40,7 @@ tests/                 # pytest; NiceGUI and aiomqtt are mocked
 - **Topics can be stored without a card** — `no_display` in the config lists topics that are subscribed and stored like those of a card, but not shown. See `spec/no-card-topics.md`
 - **Normal view reads memory only** — `Store` keeps the latest value and a 4-day window of points per series in RAM; latest value, 24 h min/max, "24 h ago" and the 72 h sparkline never touch SQLite. One exception: the last value of a series source whose readings within `from` / `until` have all left that window is read from the hourly rollups once and cached
 - **Push updates** — on each MQTT message, `mqtt_manager` puts `(broker_id, topic)` on a bounded queue per browser client; the client's `_watch` task refreshes the matching cards from the store
+- **Limit on open pages** — `index()` takes a place from `PageLimit` before building anything: 50 in total, 10 per visitor (IPv6 grouped by /64). Refused pages get a 503 that reloads itself. The place is freed in `client.on_delete`. The limit per visitor applies only when `TRUSTED_PROXY` is set, as otherwise all visitors behind a proxy share its address; it is passed to uvicorn as `forwarded_allow_ips`
 - **Write-behind persistence** — writes are queued and flushed to SQLite in one transaction every 5 s (`_persist_loop` in `main.py`); a crash loses at most those seconds. `Store.open()` reloads the in-memory state after a restart
 - **Two SQLite tiers** — `raw` (every numeric point, 4 days) and `hourly` (min, max, sum, count per UTC hour, 400 days). String values keep only their latest value
 - **Days are derived at query time** — `Store.daily_stats()` groups the UTC hourly rollups into local calendar days, so DST and timezone are not baked into stored data. The daily average is the mean of the hourly means

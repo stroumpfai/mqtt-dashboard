@@ -96,6 +96,7 @@ Run the tests with `.venv/bin/pytest`.
 | `./data:/data` | | Folder with the SQLite database |
 | `CONFIG_PATH` | `/config/config.json` | Config file inside the container |
 | `DATA_PATH` | `/data/mqtt-dashboard.db` | Database file inside the container |
+| `TRUSTED_PROXY` | | Address of the reverse proxy, see [Behind a reverse proxy](#behind-a-reverse-proxy) |
 
 The container runs as user and group 1000, which must be able to read `config` and write to `data`. To use another user, create a file named `.env` next to `docker-compose.yml`:
 
@@ -105,6 +106,22 @@ APP_GID=1001
 ```
 
 The container has a read-only filesystem and no special rights. Only `data` and a small temporary folder are writable.
+
+### Behind a reverse proxy
+
+At most 50 dashboard pages can be open at once, and 10 per visitor. Further pages show a short message and try again every 30 seconds. A closed page keeps its place for up to 30 seconds.
+
+To tell visitors apart, the app must know which proxy to trust. Set its address in `.env`, as seen from the dashboard container:
+
+```bash
+TRUSTED_PROXY=172.18.0.2
+```
+
+- Several addresses or networks are separated by commas, for example `172.18.0.2,10.0.0.0/24`.
+- The address of a proxy container can change when it is recreated. Give it a fixed address, or use the range of a Docker network that only trusted containers share.
+- Do not use `*`: visitors could then forge their address.
+- Without `TRUSTED_PROXY`, only the total limit applies.
+- The proxy must send `X-Forwarded-For`. Traefik does so by default.
 
 ### Back up the history
 

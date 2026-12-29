@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import os
 from datetime import datetime, timezone
 
+from fastapi import Response
 from nicegui import app, ui
 from nicegui.client import Client
 
 from config import load_config
 from mqtt_manager import start_all, stop_all
+from page_limit import PageLimit
 from store import Store
 from ui.dashboard import (
     LabelMap, MinMaxLabelMap, SparklineLabelMap,
@@ -41,6 +44,18 @@ STALE_CHECK_INTERVAL = 5.0  # seconds between staleness checks per browser clien
 QUEUE_MAXSIZE = 100
 subscribers: list[asyncio.Queue[tuple[str, str]]] = []
 
+# Open pages at once. A closed or reloaded page keeps its place until
+# RECONNECT_TIMEOUT has passed, and one that never connects for about a minute.
+MAX_PAGES = 50
+MAX_PAGES_PER_VISITOR = 10
+RECONNECT_TIMEOUT = 30.0  # seconds
+REFUSED_RETRY = 30        # seconds until a refused page tries again
+
+# Addresses or networks of the reverse proxy, separated by commas. Only requests
+# from there may name the visitor's address in X-Forwarded-For.
+TRUSTED_PROXY = os.getenv("TRUSTED_PROXY", "").strip()
+page_limit = PageLimit(MAX_PAGES, MAX_PAGES_PER_VISITOR if TRUSTED_PROXY else None)
+
 _persist_task: asyncio.Task | None = None
 
 
@@ -67,6 +82,12 @@ async def _shutdown() -> None:
 
 async def _startup() -> None:
     global _persist_task
+    if not TRUSTED_PROXY:
+        logger.warning(
+            "TRUSTED_PROXY is not set: the number of open pages is limited in total (%d), "
+            "but not per visitor. Behind a reverse proxy, set it to the proxy's address",
+            MAX_PAGES,
+        )
     try:
         store.open()
     except Exception:
@@ -109,8 +130,37 @@ app.on_startup(_startup)
 app.on_shutdown(_shutdown)
 
 
+def _refused_page() -> Response:
+    return Response(
+        f'''<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="refresh" content="{REFUSED_RETRY}">
+<title>{html.escape(config.title)}</title>
+</head>
+<body style="font-family: sans-serif; text-align: center; margin: 20vh 1rem">
+<h1>Too many open pages</h1>
+<p>Close a dashboard page you no longer need. This page tries again every {REFUSED_RETRY} seconds.</p>
+</body>
+</html>''',
+        status_code=503,
+        media_type="text/html",
+        headers={"Retry-After": str(REFUSED_RETRY), "Cache-Control": "no-store"},
+    )
+
+
 @ui.page("/")
-async def index(client: Client) -> None:
+async def index(client: Client) -> Response | None:
+    place = page_limit.acquire(client.ip)
+    if place is None:
+        client.delete()  # otherwise NiceGUI keeps it for about a minute
+        return _refused_page()
+    # Registered before anything can fail, so that the place is always freed.
+    client.on_delete(lambda: page_limit.release(place))
+
     history: HistoryDialog | None = None
     label_map, minmax_label_map, sparkline_map = build_dashboard(
         config, on_history=lambda target: history.open(target),
@@ -145,8 +195,13 @@ async def index(client: Client) -> None:
     # on_delete, not on_disconnect: since NiceGUI 3.0 on_disconnect fires on any
     # transient socket drop, and the client may reconnect to this same page.
     client.on_delete(_on_delete)
+    return None
 
 
 # reconnect_timeout: keep a page's client alive across short network drops so
 # the browser reconnects in place instead of reloading back to the first tab.
-ui.run(host="0.0.0.0", port=8080, title="MQTT Dashboard", reload=False, reconnect_timeout=30)
+ui.run(
+    host="0.0.0.0", port=8080, title="MQTT Dashboard", reload=False,
+    reconnect_timeout=RECONNECT_TIMEOUT,
+    forwarded_allow_ips=TRUSTED_PROXY or None,
+)
